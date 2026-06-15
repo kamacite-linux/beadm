@@ -1882,6 +1882,12 @@ mod tests {
 }
 
 // libzfs FFI bindings
+//
+// Using bindgen or a separate -sys crate is the "correct" way to do this, but
+// it significantly complicates the build process for this crate for little
+// benefit. Although libzfs is, in theory, an unstable API, in practice the
+// constants referenced here have been stable for almost 20 years, as have most
+// of the function signatures.
 mod ffi {
     use std::os::raw::{c_char, c_int, c_uint, c_void};
 
