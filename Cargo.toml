@@ -15,15 +15,15 @@ serde_json = { version = "1.0", optional = true }
 tracing = { version = "0.1.41", optional = true }
 tracing-subscriber = { version = "0.3.20", optional = true, features = ["env-filter"] }
 anyhow = "1.0"
-zbus_polkit = { version = "5.0.0", default-features = false }
+zbus_polkit = { version = "5.0.0", default-features = false, optional = true }
 event-listener = "5.4.1"
-tokio = { version = "1.47.1", features = ["rt", "rt-multi-thread"] }
+tokio = { version = "1.47.1", features = ["rt", "rt-multi-thread"], optional = true }
 sd-notify = { version = "0.4.5", optional = true }
 getrandom = "0.3.3"
 
 [features]
 default = ["dbus", "hooks"]
-dbus = ["zbus", "zvariant", "serde", "tracing", "tracing-subscriber", "sd-notify"]
+dbus = ["zbus", "zvariant", "zbus_polkit", "tokio", "serde", "tracing", "tracing-subscriber", "sd-notify"]
 hooks = ["serde_json", "serde/derive"]
 
 [dev-dependencies]

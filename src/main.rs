@@ -745,6 +745,7 @@ fn main() -> Result<()> {
     let mut cli = Cli::parse();
 
     // It doesn't make sense to run the daemon using the D-Bus proxy.
+    #[cfg(feature = "dbus")]
     if let Commands::Daemon { .. } = cli.command {
         if cli.client != ClientType::Mock {
             cli.client = ClientType::LibZfs;
