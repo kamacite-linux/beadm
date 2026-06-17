@@ -16,6 +16,18 @@ pub fn execute_apt_hook<T: Client>(client: &T) -> Result<()> {
                     return Ok(());
                 }
 
+                // Skip snapshotting if the active boot environment has opted out.
+                let boot_envs = client
+                    .get_boot_environments(None)
+                    .context("Failed to list boot environments")?;
+                if boot_envs
+                    .iter()
+                    .find(|be| be.active)
+                    .is_some_and(|be| !be.auto_snapshot)
+                {
+                    return Ok(());
+                }
+
                 // Create a description for the snapshot from the APT command
                 // invocation.
                 let mut description = String::from("before apt");

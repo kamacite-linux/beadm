@@ -358,6 +358,18 @@ impl Client for ClientProxy {
         Ok(())
     }
 
+    fn auto_snapshot(&self, name: &str, enabled: bool, root: Option<&Root>) -> Result<(), Error> {
+        let beroot = root.map(|r| r.as_str()).unwrap_or_default();
+        self.connection.call_method(
+            Some(SERVICE_NAME),
+            BOOT_ENV_PATH,
+            Some(MANAGER_INTERFACE),
+            "SetAutoSnapshot",
+            &(name, enabled, beroot),
+        )?;
+        Ok(())
+    }
+
     fn active_root(&self) -> Option<&Root> {
         self.active_root.as_ref()
     }
@@ -394,6 +406,7 @@ impl<T: Client + 'static> BootEnvironmentObject<T> {
             name: bool,
             root: bool,
             description: bool,
+            auto_snapshot: bool,
             mountpoint: bool,
             next_boot: bool,
             boot_once: bool,
@@ -405,6 +418,7 @@ impl<T: Client + 'static> BootEnvironmentObject<T> {
                 name: stored.name != current.name,
                 root: stored.root != current.root,
                 description: stored.description != current.description,
+                auto_snapshot: stored.auto_snapshot != current.auto_snapshot,
                 mountpoint: stored.mountpoint != current.mountpoint,
                 next_boot: stored.next_boot != current.next_boot,
                 boot_once: stored.boot_once != current.boot_once,
@@ -414,6 +428,7 @@ impl<T: Client + 'static> BootEnvironmentObject<T> {
         if !(changed.name
             || changed.root
             || changed.description
+            || changed.auto_snapshot
             || changed.mountpoint
             || changed.next_boot
             || changed.boot_once)
@@ -435,6 +450,9 @@ impl<T: Client + 'static> BootEnvironmentObject<T> {
         }
         if changed.description {
             self.description_changed(signal_emitter).await?;
+        }
+        if changed.auto_snapshot {
+            self.auto_snapshot_changed(signal_emitter).await?;
         }
         if changed.mountpoint {
             self.mountpoint_changed(signal_emitter).await?;
@@ -493,6 +511,12 @@ impl<T: Client + 'static> BootEnvironmentObject<T> {
             .description
             .clone()
             .unwrap_or_default()
+    }
+
+    /// Whether automatic snapshots (e.g. before APT operations) are enabled.
+    #[zbus(property)]
+    fn auto_snapshot(&self) -> bool {
+        self.data.read().unwrap().auto_snapshot
     }
 
     /// If the boot environment is currently mounted, this is its mountpoint.
@@ -766,6 +790,29 @@ impl<T: Client + 'static> BootEnvironmentObject<T> {
             tracing::info!(name = data.name, description, "Set description");
         }
         self.refresh(conn).await
+    }
+
+    /// Enable or disable automatic snapshots for this boot environment.
+    #[zbus(property)]
+    async fn set_auto_snapshot(
+        &self,
+        enabled: bool,
+        #[zbus(header)] header: Option<zbus::message::Header<'_>>,
+        #[zbus(connection)] conn: &zbus::Connection,
+    ) -> zbus::Result<()> {
+        if let Some(ref header) = header {
+            check_authorization(conn, header, "ca.kamacite.BootEnvironments1.manage")
+                .await
+                .map_err(zbus::Error::from)?;
+        }
+        {
+            let data = self.data.read().unwrap();
+            self.client
+                .auto_snapshot(&data.name, enabled, Some(&data.root))
+                .map_err(zbus::Error::from)?;
+            tracing::info!(name = data.name, enabled, "Set auto-snapshot");
+        }
+        self.refresh(conn).await.map_err(zbus::Error::from)
     }
 }
 
@@ -1123,6 +1170,23 @@ impl<T: Client + 'static> BootEnvironmentManager<T> {
         self.client
             .describe(&label, description, root_from_arg(beroot)?.as_ref())?;
         tracing::info!(target, description, "Set description");
+        self.refresh(conn.object_server()).await?;
+        Ok(())
+    }
+
+    /// Enable or disable automatic snapshots for a boot environment.
+    async fn set_auto_snapshot(
+        &self,
+        name: &str,
+        enabled: bool,
+        beroot: &str,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+    ) -> zbus::fdo::Result<()> {
+        check_authorization(conn, &header, "ca.kamacite.BootEnvironments1.manage").await?;
+        self.client
+            .auto_snapshot(name, enabled, root_from_arg(beroot)?.as_ref())?;
+        tracing::info!(name, enabled, "Set auto-snapshot");
         self.refresh(conn.object_server()).await?;
         Ok(())
     }

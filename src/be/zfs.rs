@@ -19,6 +19,7 @@ use super::{
 };
 
 const DESCRIPTION_PROP: &str = "ca.kamacite:description";
+const AUTO_SNAPSHOT_PROP: &str = "ca.kamacite:auto-snapshot";
 const PREVIOUS_BOOTFS_PROP: &str = "ca.kamacite:previous-bootfs";
 
 /// A ZFS boot environment client backed by libzfs.
@@ -497,6 +498,9 @@ impl Client for LibZfsClient {
                 root: Root::from(root.clone()),
                 guid: dataset.get_guid(),
                 description: dataset.get_user_property(DESCRIPTION_PROP, false),
+                auto_snapshot: dataset
+                    .get_user_property(AUTO_SNAPSHOT_PROP, true)
+                    .map_or(true, |v| v != "false"),
                 mountpoint: dataset.get_mountpoint(),
                 active,
                 next_boot,
@@ -673,6 +677,18 @@ impl Client for LibZfsClient {
             }
         };
         dataset.set_property(&lzh, DESCRIPTION_PROP, description)
+    }
+
+    fn auto_snapshot(&self, name: &str, enabled: bool, root: Option<&Root>) -> Result<(), Error> {
+        let root = self.effective_root(root)?;
+        let lzh = LibHandle::get();
+        let dataset_path = root.append(name)?;
+        let dataset = Dataset::boot_environment(&lzh, name, &dataset_path)?;
+        dataset.set_property(
+            &lzh,
+            AUTO_SNAPSHOT_PROP,
+            if enabled { "true" } else { "false" },
+        )
     }
 
     fn active_root(&self) -> Option<&Root> {

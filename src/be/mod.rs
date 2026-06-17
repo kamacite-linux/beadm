@@ -180,6 +180,8 @@ pub struct BootEnvironment {
     pub guid: u64,
     /// A description for this boot environment, if any.
     pub description: Option<String>,
+    /// Whether automatic snapshots (e.g. before APT operations) are enabled.
+    pub auto_snapshot: bool,
     /// If the boot environment is currently mounted, this is its mountpoint.
     pub mountpoint: Option<PathBuf>,
     /// Whether the system is currently booted into this boot environment.
@@ -392,6 +394,9 @@ pub trait Client: Send + Sync {
     /// Set the description for an existing boot environment or snapshot.
     fn describe(&self, target: &Label, description: &str, root: Option<&Root>)
     -> Result<(), Error>;
+
+    /// Enable or disable automatic snapshots for a boot environment.
+    fn auto_snapshot(&self, name: &str, enabled: bool, root: Option<&Root>) -> Result<(), Error>;
 
     /// Get the active boot environment root, if any.
     fn active_root(&self) -> Option<&Root>;

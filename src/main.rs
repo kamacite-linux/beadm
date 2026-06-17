@@ -894,6 +894,7 @@ alt      -       -           8K     2021-06-10 06:11  Testing
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("temp-boot"),
             description: None,
+            auto_snapshot: true,
             mountpoint: None,
             active: false,
             next_boot: false,

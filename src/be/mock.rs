@@ -172,6 +172,7 @@ impl Client for EmulatorClient {
             root: root.clone(),
             guid: Self::generate_guid(be_name),
             description: description.map(|s| s.to_string()),
+            auto_snapshot: true,
             mountpoint: None,
             active: false,
             next_boot: false,
@@ -227,6 +228,7 @@ impl Client for EmulatorClient {
             root: root.clone(),
             guid: Self::generate_guid(be_name),
             description: description.map(|s| s.to_string()),
+            auto_snapshot: true,
             mountpoint: None,
             active: false,
             next_boot: false,
@@ -661,6 +663,20 @@ impl Client for EmulatorClient {
         }
     }
 
+    fn auto_snapshot(&self, name: &str, enabled: bool, root: Option<&Root>) -> Result<(), Error> {
+        let root = self.effective_root(root);
+        let mut bes = self.bes.write().unwrap();
+        if let Some(be) = bes
+            .iter_mut()
+            .find(|be| be.name == name && be.root == *root)
+        {
+            be.auto_snapshot = enabled;
+            Ok(())
+        } else {
+            Err(Error::not_found(name))
+        }
+    }
+
     fn active_root(&self) -> Option<&Root> {
         Some(&self.active_root)
     }
@@ -673,6 +689,7 @@ fn sample_boot_environments() -> Vec<BootEnvironment> {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("default"),
             description: None,
+            auto_snapshot: true,
             mountpoint: Some(std::path::PathBuf::from("/")),
             active: true,
             next_boot: true,
@@ -685,6 +702,7 @@ fn sample_boot_environments() -> Vec<BootEnvironment> {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("alt"),
             description: Some("Testing".to_string()),
+            auto_snapshot: true,
             mountpoint: None,
             active: false,
             next_boot: false,
@@ -807,6 +825,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("destroyable"),
             description: Some("Test BE for destruction".to_string()),
+            auto_snapshot: true,
             mountpoint: None,
             active: false,
             next_boot: false,
@@ -846,6 +865,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("active-be"),
             description: None,
+            auto_snapshot: true,
             mountpoint: Some(std::path::PathBuf::from("/")),
             active: true,
             next_boot: true,
@@ -874,6 +894,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("mounted-be"),
             description: None,
+            auto_snapshot: true,
             mountpoint: Some(std::path::PathBuf::from("/mnt/test")),
             active: false,
             next_boot: false,
@@ -941,6 +962,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("test-be"),
             description: None,
+            auto_snapshot: true,
             mountpoint: None,
             active: false,
             next_boot: false,
@@ -978,6 +1000,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("test-be"),
             description: None,
+            auto_snapshot: true,
             mountpoint: Some(std::path::PathBuf::from("/mnt/existing")),
             active: false,
             next_boot: false,
@@ -999,6 +1022,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("be1"),
             description: None,
+            auto_snapshot: true,
             mountpoint: Some(std::path::PathBuf::from("/mnt/test")),
             active: false,
             next_boot: false,
@@ -1012,6 +1036,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("be2"),
             description: None,
+            auto_snapshot: true,
             mountpoint: None,
             active: false,
             next_boot: false,
@@ -1033,6 +1058,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("test-be"),
             description: None,
+            auto_snapshot: true,
             mountpoint: Some(std::path::PathBuf::from("/mnt/test")),
             active: false,
             next_boot: false,
@@ -1059,6 +1085,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("test-be"),
             description: None,
+            auto_snapshot: true,
             mountpoint: Some(std::path::PathBuf::from("/mnt/test")),
             active: false,
             next_boot: false,
@@ -1085,6 +1112,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("test-be"),
             description: None,
+            auto_snapshot: true,
             mountpoint: None,
             active: false,
             next_boot: false,
@@ -1107,6 +1135,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("test-be"),
             description: None,
+            auto_snapshot: true,
             mountpoint: Some(PathBuf::from("/mnt/test")), // Make it mounted
             active: false,
             next_boot: false,
@@ -1135,6 +1164,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("no-hostid-be"),
             description: None,
+            auto_snapshot: true,
             mountpoint: Some(PathBuf::from("/mnt/test")), // Make it mounted
             active: false,
             next_boot: false,
@@ -1158,6 +1188,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("unmounted-be"),
             description: None,
+            auto_snapshot: true,
             mountpoint: None, // Not mounted
             active: false,
             next_boot: false,
@@ -1183,6 +1214,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("old-name"),
             description: Some("Test BE".to_string()),
+            auto_snapshot: true,
             mountpoint: None,
             active: false,
             next_boot: false,
@@ -1216,6 +1248,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("be1"),
             description: None,
+            auto_snapshot: true,
             mountpoint: None,
             active: false,
             next_boot: false,
@@ -1229,6 +1262,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("be2"),
             description: None,
+            auto_snapshot: true,
             mountpoint: None,
             active: false,
             next_boot: false,
@@ -1250,6 +1284,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("be1"),
             description: None,
+            auto_snapshot: true,
             mountpoint: None,
             active: true,
             next_boot: true,
@@ -1263,6 +1298,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("be2"),
             description: None,
+            auto_snapshot: true,
             mountpoint: None,
             active: false,
             next_boot: false,
@@ -1290,6 +1326,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("be1"),
             description: None,
+            auto_snapshot: true,
             mountpoint: None,
             active: true,
             next_boot: true,
@@ -1303,6 +1340,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("be2"),
             description: None,
+            auto_snapshot: true,
             mountpoint: None,
             active: false,
             next_boot: false,
@@ -1331,6 +1369,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("be1"),
             description: None,
+            auto_snapshot: true,
             mountpoint: None,
             active: true,
             next_boot: true, // Initially set as next boot
@@ -1344,6 +1383,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("be2"),
             description: None,
+            auto_snapshot: true,
             mountpoint: None,
             active: false,
             next_boot: false,
@@ -1491,6 +1531,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("no-snapshots"),
             description: None,
+            auto_snapshot: true,
             mountpoint: None,
             active: false,
             next_boot: false,
@@ -1670,6 +1711,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("be1"),
             description: None,
+            auto_snapshot: true,
             mountpoint: None,
             active: true, // This is the currently active BE
             next_boot: false,
@@ -1683,6 +1725,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("be2"),
             description: None,
+            auto_snapshot: true,
             mountpoint: None,
             active: false,
             next_boot: false,
@@ -1736,6 +1779,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("be1"),
             description: None,
+            auto_snapshot: true,
             mountpoint: None,
             active: false, // No active BE
             next_boot: false,
@@ -1764,6 +1808,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("current"),
             description: Some("Currently active BE".to_string()),
+            auto_snapshot: true,
             mountpoint: Some(PathBuf::from("/")),
             active: true,    // This is the current active BE
             next_boot: true, // Initially set as next boot
@@ -1777,6 +1822,7 @@ mod tests {
             root: Root::from_str("zfake/ROOT").unwrap(),
             guid: EmulatorClient::generate_guid("temporary"),
             description: Some("For temporary testing".to_string()),
+            auto_snapshot: true,
             mountpoint: None,
             active: false,
             next_boot: false,
@@ -1899,6 +1945,49 @@ mod tests {
         let bes = client.get_boot_environments(None).unwrap();
         let alt_be = bes.iter().find(|be| be.name == "alt").unwrap();
         assert_eq!(alt_be.description, Some("".to_string()));
+    }
+
+    #[test]
+    fn test_emulated_auto_snapshot_default_true() {
+        let client = EmulatorClient::sampled();
+        let bes = client.get_boot_environments(None).unwrap();
+        // All BEs initialised with auto_snapshot: true.
+        assert!(bes.iter().all(|be| be.auto_snapshot));
+    }
+
+    #[test]
+    fn test_emulated_auto_snapshot_disable() {
+        let client = EmulatorClient::sampled();
+
+        let result = client.auto_snapshot("default", false, None);
+        assert!(result.is_ok());
+
+        let bes = client.get_boot_environments(None).unwrap();
+        let default_be = bes.iter().find(|be| be.name == "default").unwrap();
+        assert!(!default_be.auto_snapshot);
+
+        // Other BEs should be unaffected.
+        let alt_be = bes.iter().find(|be| be.name == "alt").unwrap();
+        assert!(alt_be.auto_snapshot);
+    }
+
+    #[test]
+    fn test_emulated_auto_snapshot_re_enable() {
+        let client = EmulatorClient::sampled();
+
+        client.auto_snapshot("alt", false, None).unwrap();
+        client.auto_snapshot("alt", true, None).unwrap();
+
+        let bes = client.get_boot_environments(None).unwrap();
+        let alt_be = bes.iter().find(|be| be.name == "alt").unwrap();
+        assert!(alt_be.auto_snapshot);
+    }
+
+    #[test]
+    fn test_emulated_auto_snapshot_not_found() {
+        let client = EmulatorClient::sampled();
+        let result = client.auto_snapshot("nonexistent", false, None);
+        assert!(matches!(result, Err(Error::NotFound { name }) if name == "nonexistent"));
     }
 
     // Tests for root parameter functionality
