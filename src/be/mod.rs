@@ -106,7 +106,7 @@ impl From<Error> for zbus::Error {
     fn from(err: Error) -> Self {
         match err {
             Error::ZbusError(inner) => inner,
-            err => From::from(err),
+            err => zbus::fdo::Error::from(err).into(),
         }
     }
 }
@@ -475,6 +475,17 @@ pub fn parse_property(prop_string: &str) -> Result<(&str, &str), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "dbus")]
+    #[test]
+    fn test_dbus_error_conversion() {
+        let err = zbus::Error::from(Error::not_found("missing"));
+        assert_eq!(
+            err,
+            zbus::fdo::Error::UnknownObject("Boot environment 'missing' not found".to_string())
+                .into()
+        );
+    }
 
     #[test]
     fn test_temp_mountpoints() {
