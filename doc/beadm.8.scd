@@ -102,7 +102,9 @@ same installation) on a single system.
 		Forcefully unmount the boot environment if needed.
 
 	*-s*
-		Destroy snapshots of the boot environment if needed.
+		Destroy snapshots of the boot environment if needed. If other boot
+		environments were created from any of these snapshots, one of them takes
+		ownership of the requisite snapshots, along with any older ones.
 
 *list* [*-adsH*] [*-k* _property_ | *-K* _property_] [_name_]
 

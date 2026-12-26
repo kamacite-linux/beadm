@@ -241,57 +241,55 @@ impl Client for LibZfsClient {
                 }
 
                 let mountpoint = dataset.get_mountpoint();
-                if mountpoint.is_some() {
+                if let Some(mountpoint) = &mountpoint {
                     if !force_unmount {
-                        return Err(Error::Mounted {
-                            name: name.to_string(),
-                            mountpoint: mountpoint.unwrap().display().to_string(),
-                        });
-                    } else {
-                        // Best-effort attempt to unmount the dataset.
-                        _ = dataset.unmount(&lzh, true);
+                        return Err(Error::mounted(name, mountpoint));
                     }
                 }
 
-                // If there are any clones of this boot environment, we need to
-                // promote one of them, ideally the oldest one.
-                let mut oldest_clone: Option<DatasetName> = None;
-                let mut oldest_time: i64 = i64::MAX;
-                dataset.iter_snapshots(&lzh, |snapshot| {
-                    // Bail if the boot environment has snapshots but we aren't
-                    // willing to destroy them.
-                    if !destroy_snapshots {
-                        return Err(Error::has_snapshots(name));
+                // Check for anything else that would prevent us from destroying
+                // the boot environment before making any changes.
+                dataset.iter_children(&lzh, |child| {
+                    if !child.get_raw_name().contains('@') {
+                        return Err(Error::HasChildren {
+                            name: name.to_string(),
+                        });
                     }
-
-                    snapshot.iter_clones(&lzh, false, |clone| {
-                        // TODO: Do we need to verify the origin property
-                        // matches here?
-                        if let Some(name) = clone.get_name() {
-                            let creation_time = clone.get_creation_time();
-                            if creation_time < oldest_time {
-                                oldest_time = creation_time;
-                                oldest_clone = Some(name);
-                            }
-                        }
-                        Ok(())
-                    })?;
-
                     Ok(())
                 })?;
-
-                if let Some(name) = oldest_clone {
-                    let target = Dataset::filesystem(&lzh, &name)?;
-                    target.promote(&lzh)?;
-                }
-
-                // Second pass: actually destroy the snapshots.
+                let mut snapshots = Vec::new();
                 dataset.iter_snapshots(&lzh, |snapshot| {
                     if !destroy_snapshots {
                         return Err(Error::has_snapshots(name));
                     }
-                    snapshot.destroy(&lzh)
+                    snapshots.push(SnapshotStatus::new(&lzh, snapshot)?);
+                    Ok(())
                 })?;
+                snapshots.sort_by_key(|snapshot| snapshot.created_txg);
+
+                // If there are any clones of this boot environment, we need to
+                // promote some of them so that nothing depends on it.
+                let mut to_promote = Vec::new();
+                for (clone, moving) in take_clones_to_promote(&root, &mut snapshots) {
+                    let clone = Dataset::filesystem(&lzh, &clone.parse()?)?;
+                    clone.iter_snapshots(&lzh, |existing| {
+                        check_snapshot_conflict(&root, &moving, &existing.get_raw_name())
+                    })?;
+                    to_promote.push(clone);
+                }
+                if let Some(snapshot) = snapshots.iter().find(|s| s.held) {
+                    return Err(Error::SnapshotHeld {
+                        name: relative_name(&root, &snapshot.name),
+                    });
+                }
+
+                if mountpoint.is_some() {
+                    dataset.unmount(&lzh, true)?;
+                }
+                for clone in to_promote {
+                    clone.promote(&lzh)?;
+                }
+                Dataset::destroy_snapshots(&lzh, snapshots.iter().map(|s| s.name.as_str()))?;
 
                 dataset
             }
@@ -299,17 +297,17 @@ impl Client for LibZfsClient {
                 let path = root.append(name)?.snapshot(snapshot)?;
                 let dataset = Dataset::snapshot(&lzh, &path)?;
 
-                let clones = dataset.get_clones(&lzh)?;
-                if !clones.is_empty() {
-                    // Prefer the names of boot environments to full paths.
-                    let prefix = format!("{}/", root.to_string());
-                    let clones = clones
-                        .iter()
-                        .map(|clone| clone.strip_prefix(&prefix).unwrap_or(clone).to_string())
-                        .collect();
+                let usage = SnapshotStatus::new(&lzh, &dataset)?;
+                if !usage.clones.is_empty() {
+                    let clones = usage.clones.iter();
                     return Err(Error::HasClones {
                         name: target.to_string(),
-                        clones,
+                        clones: clones.map(|clone| relative_name(&root, clone)).collect(),
+                    });
+                }
+                if usage.held {
+                    return Err(Error::SnapshotHeld {
+                        name: target.to_string(),
                     });
                 }
 
@@ -872,6 +870,24 @@ impl Dataset {
         Ok(())
     }
 
+    /// Destroy any number of snapshots in the same pool. Not all versions of ZFS
+    /// do this atomically, so some may be destroyed even if this fails.
+    pub fn destroy_snapshots<'a>(
+        lzh: &LibHandle,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), Error> {
+        let mut snapshots = NvList::new()?;
+        for name in names {
+            snapshots.add_boolean(name)?;
+        }
+        let result =
+            unsafe { ffi::zfs_destroy_snaps_nvl(lzh.as_ptr(), snapshots.as_nvlist_ptr(), 0) };
+        if result != 0 {
+            return Err(lzh.libzfs_error().into());
+        }
+        Ok(())
+    }
+
     /// Unmount this dataset with optional force flag.
     pub fn unmount(&self, lzh: &LibHandle, force: bool) -> Result<(), Error> {
         let flags = if force { 1 } else { 0 };
@@ -979,8 +995,10 @@ impl Dataset {
         Ok(())
     }
 
-    /// Iterate over the clones of this dataset.
-    pub fn iter_clones<F>(
+    /// Iterate over everything that depends on this dataset, whether directly or
+    /// otherwise. For snapshots, this includes clones, their snapshots, clones
+    /// of those snapshots, and so on.
+    pub fn iter_dependents<F>(
         &self,
         lzh: &LibHandle,
         allow_recursion: bool,
@@ -1010,21 +1028,6 @@ impl Dataset {
         }
 
         Ok(())
-    }
-
-    /// Get the names of filesystems cloned from this snapshot, oldest first.
-    pub fn get_clones(&self, lzh: &LibHandle) -> Result<Vec<String>, Error> {
-        let name = self.get_raw_name();
-        let mut clones = Vec::new();
-        self.iter_clones(lzh, false, |dependent| {
-            // Anything that depends on a clone is included here, too.
-            if dependent.get_property(ffi::ZFS_PROP_ORIGIN).as_ref() == Some(&name) {
-                clones.push((dependent.get_created_txg(), dependent.get_raw_name()));
-            }
-            Ok(())
-        })?;
-        clones.sort();
-        Ok(clones.into_iter().map(|(_, name)| name).collect())
     }
 
     /// Get the canmount property of this dataset.
@@ -1219,6 +1222,94 @@ where
     pub fn as_mut_ptr(&mut self) -> *mut c_void {
         self as *mut IterData<F> as *mut c_void
     }
+}
+
+/// What we need to know about a snapshot in order to destroy it.
+struct SnapshotStatus {
+    name: String,
+    created_txg: u64,
+    /// Whether there is a hold on the snapshot (see zfs-hold(8)).
+    held: bool,
+    /// The names of filesystems cloned from the snapshot, oldest first.
+    clones: Vec<String>,
+}
+
+impl SnapshotStatus {
+    fn new(lzh: &LibHandle, snapshot: &Dataset) -> Result<Self, Error> {
+        let name = snapshot.get_raw_name();
+        let mut clones = Vec::new();
+        snapshot.iter_dependents(lzh, false, |dependent| {
+            if dependent.get_property(ffi::ZFS_PROP_ORIGIN).as_ref() == Some(&name) {
+                clones.push((dependent.get_created_txg(), dependent.get_raw_name()));
+            }
+            Ok(())
+        })?;
+        clones.sort();
+        Ok(Self {
+            name,
+            created_txg: snapshot.get_created_txg(),
+            held: snapshot.get_numeric_property(ffi::ZFS_PROP_USERREFS) != Some(0),
+            clones: clones.into_iter().map(|(_, name)| name).collect(),
+        })
+    }
+}
+
+/// Choose which clones to promote, in order, and remove the snapshots that will
+/// move to them. Returns each clone along with those snapshots. Snapshots must be
+/// sorted oldest to newest.
+fn take_clones_to_promote(
+    root: &DatasetName,
+    snapshots: &mut Vec<SnapshotStatus>,
+) -> Vec<(String, Vec<SnapshotStatus>)> {
+    let mut to_promote = Vec::new();
+    for only_boot_environments in [true, false] {
+        let found = snapshots
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, snapshot)| {
+                let mut clones = snapshot.clones.iter();
+                let clone = clones.find(|c| !only_boot_environments || is_child(root, c))?;
+                Some((i, clone.clone()))
+            });
+        if let Some((index, clone)) = found {
+            to_promote.push((clone, snapshots.drain(..=index).collect()));
+        }
+    }
+    to_promote
+}
+
+/// Check that a clone's existing snapshot doesn't share a name with any of those
+/// that will move to it, since ZFS won't promote the clone in that case.
+fn check_snapshot_conflict(
+    root: &DatasetName,
+    moving: &[SnapshotStatus],
+    existing: &str,
+) -> Result<(), Error> {
+    let short_name = |name: &str| name.rsplit_once('@').map(|(_, s)| s.to_string());
+    match moving
+        .iter()
+        .find(|s| short_name(&s.name) == short_name(existing))
+    {
+        Some(snapshot) => Err(Error::SnapshotConflict {
+            name: relative_name(root, &snapshot.name),
+            existing: relative_name(root, existing),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// Whether a dataset is directly beneath the boot environment root.
+fn is_child(root: &DatasetName, name: &str) -> bool {
+    name.rsplit_once('/')
+        .is_some_and(|(parent, _)| parent == root.to_string())
+}
+
+/// Shorten the name of a boot environment or snapshot to the form we use on the
+/// command line. Other datasets are left as-is.
+fn relative_name(root: &DatasetName, name: &str) -> String {
+    let prefix = format!("{}/", root.to_string());
+    name.strip_prefix(&prefix).unwrap_or(name).to_string()
 }
 
 /// C-style callback that can be passed to libzfs iterator functions.
@@ -1612,6 +1703,15 @@ impl NvList {
         Ok(())
     }
 
+    pub fn add_boolean(&mut self, name: &str) -> Result<(), Error> {
+        let name_cstr = CString::new(name).map_err(|_| Error::invalid_prop(name, ""))?;
+        let result = unsafe { ffi::nvlist_add_boolean(self.nvl.as_ptr(), name_cstr.as_ptr()) };
+        if result != 0 {
+            return Err(std::io::Error::from_raw_os_error(result).into());
+        }
+        Ok(())
+    }
+
     fn as_ptr(&self) -> *mut c_void {
         self.nvl.as_ptr() as *mut c_void
     }
@@ -1754,6 +1854,100 @@ fn is_read_only(path: &Path) -> Result<bool, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Choose clones to promote given snapshots 1, 2, 3, etc. with these clones.
+    /// Returns those clones and the names of the snapshots that remain.
+    fn choose_clones(clones: &[&[&str]]) -> (Vec<String>, Vec<String>) {
+        let root = DatasetName::new("tank/ROOT").unwrap();
+        let mut snapshots = clones
+            .iter()
+            .zip(1..)
+            .map(|(clones, txg)| SnapshotStatus {
+                name: txg.to_string(),
+                created_txg: txg,
+                held: false,
+                clones: clones.iter().map(|c| c.to_string()).collect(),
+            })
+            .collect();
+        let to_promote = take_clones_to_promote(&root, &mut snapshots)
+            .into_iter()
+            .map(|(clone, _)| clone)
+            .collect();
+        (to_promote, snapshots.into_iter().map(|s| s.name).collect())
+    }
+
+    #[test]
+    fn test_take_clones_to_promote() {
+        let (promoted, remaining) = choose_clones(&[&[], &[]]);
+        assert!(promoted.is_empty());
+        assert_eq!(remaining, ["1", "2"]);
+
+        // The oldest clone of the newest snapshot.
+        let (promoted, remaining) =
+            choose_clones(&[&["tank/ROOT/a"], &["tank/ROOT/b", "tank/ROOT/c"], &[]]);
+        assert_eq!(promoted, ["tank/ROOT/b"]);
+        assert_eq!(remaining, ["3"]);
+    }
+
+    #[test]
+    fn test_take_clones_to_promote_prefers_boot_environments() {
+        // From the same snapshot.
+        let (promoted, remaining) = choose_clones(&[&["tank/scratch", "tank/ROOT/a"], &[]]);
+        assert_eq!(promoted, ["tank/ROOT/a"]);
+        assert_eq!(remaining, ["2"]);
+
+        // From an older snapshot, which leaves the other clone's origin behind.
+        let (promoted, remaining) = choose_clones(&[
+            &["tank/ROOT/a"],
+            &["tank/scratch"],
+            &["tank/ROOT/a/var"],
+            &[],
+        ]);
+        assert_eq!(promoted, ["tank/ROOT/a", "tank/ROOT/a/var"]);
+        assert_eq!(remaining, ["4"]);
+
+        // From a newer snapshot, which takes the other clone's origin with it.
+        let (promoted, remaining) = choose_clones(&[&["tank/scratch"], &["tank/ROOT/a"]]);
+        assert_eq!(promoted, ["tank/ROOT/a"]);
+        assert!(remaining.is_empty());
+    }
+
+    #[test]
+    fn test_check_snapshot_conflict() {
+        let root = DatasetName::new("tank/ROOT").unwrap();
+        let snapshot = |txg: u64, name: &str, clones: &[&str]| SnapshotStatus {
+            name: name.to_string(),
+            created_txg: txg,
+            held: false,
+            clones: clones.iter().map(|c| c.to_string()).collect(),
+        };
+        let mut snapshots = vec![
+            snapshot(1, "tank/ROOT/x@older", &[]),
+            snapshot(2, "tank/ROOT/x@origin", &["tank/ROOT/a"]),
+            snapshot(3, "tank/ROOT/x@newer", &[]),
+        ];
+        let promoted = take_clones_to_promote(&root, &mut snapshots);
+        let [(clone, moving)] = promoted.as_slice() else {
+            panic!("expected one clone");
+        };
+        assert_eq!(clone, "tank/ROOT/a");
+
+        for name in ["older", "origin"] {
+            let existing = format!("tank/ROOT/a@{name}");
+            let err = check_snapshot_conflict(&root, moving, &existing).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "Snapshot 'x@{name}' cannot be moved to a clone because 'a@{name}' already exists"
+                )
+            );
+        }
+
+        // Snapshots that stay behind can't conflict.
+        for existing in ["tank/ROOT/a@newer", "tank/ROOT/a@other"] {
+            assert!(check_snapshot_conflict(&root, moving, existing).is_ok());
+        }
+    }
 
     #[test]
     fn test_dataset_name_pool() {
@@ -1985,6 +2179,7 @@ mod ffi {
     pub const ZFS_PROP_CREATETXG: c_int = 26;
     pub const ZFS_PROP_CANMOUNT: c_int = 28;
     pub const ZFS_PROP_GUID: c_int = 42;
+    pub const ZFS_PROP_USERREFS: c_int = 52;
 
     // ZPool property constants from sys/fs/zfs.h
     pub const ZPOOL_PROP_BOOTFS: c_int = 7;
@@ -2040,6 +2235,11 @@ mod ffi {
         ) -> c_int;
 
         pub fn zfs_destroy(zhp: *mut ZfsHandle, defer: c_int) -> c_int;
+        pub fn zfs_destroy_snaps_nvl(
+            hdl: *mut LibzfsHandle,
+            snaps: *mut NvList,
+            defer: c_int, // boolean_t
+        ) -> c_int;
 
         pub fn zfs_snapshot(
             hdl: *mut LibzfsHandle,
@@ -2124,6 +2324,7 @@ mod ffi {
 
         // NvList functions for property management
         pub fn nvlist_alloc(nvlp: *mut *mut NvList, nvflag: c_uint, kmflag: c_int) -> c_int;
+        pub fn nvlist_add_boolean(nvl: *mut NvList, name: *const c_char) -> c_int;
         pub fn nvlist_add_string(
             nvl: *mut NvList,
             name: *const c_char,

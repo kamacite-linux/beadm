@@ -4,6 +4,17 @@
   environment. This better matches the behaviour of `beadm` on illumos and
   FreeBSD's `bectl`.
 
+* `beadm destroy -f` no longer unmounts a boot environment before deciding if it
+  can actually be destroyed.
+
+* `beadm destroy -s` now checks for clones and holds before destroying any
+  snapshots, making partial failures much less likely.
+
+* `beadm destroy -s` is now more careful, handling boot environments created
+  from more than one of the snapshots, or in succession from one another. It now
+  prefers to promote other boot environments over unrelated clones, too, like
+  `beadm` on illumos.
+
 # beadm v0.2.3
 
 * The APT hook now respects a `ca.kamacite:auto-snapshot=false` property. This
