@@ -1031,6 +1031,8 @@ impl Dataset {
                 buf.as_mut_ptr() as *mut std::os::raw::c_char,
                 PROP_BUF_SIZE,
                 ptr::null_mut(),
+                ptr::null_mut(),
+                0,
                 0,
             )
         };
@@ -2079,7 +2081,9 @@ mod ffi {
             buf: *mut c_char,
             len: usize,
             source: *mut c_int,
-            literal: c_int,
+            statbuf: *mut c_char,
+            statlen: usize,
+            literal: c_int, // boolean_t
         ) -> c_int;
         pub fn zfs_prop_get_numeric(
             zhp: *mut ZfsHandle,
