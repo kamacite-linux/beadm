@@ -627,8 +627,10 @@ impl<T: Client + 'static> BootEnvironmentObject<T> {
         &self,
         mountpoint: &str,
         read_only: bool,
+        #[zbus(header)] header: zbus::message::Header<'_>,
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> zbus::fdo::Result<()> {
+        check_authorization(conn, &header, "ca.kamacite.BootEnvironments1.manage").await?;
         let mode = if read_only {
             MountMode::ReadOnly
         } else {
@@ -662,8 +664,10 @@ impl<T: Client + 'static> BootEnvironmentObject<T> {
     async fn unmount(
         &self,
         force: bool,
+        #[zbus(header)] header: zbus::message::Header<'_>,
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> zbus::fdo::Result<String> {
+        check_authorization(conn, &header, "ca.kamacite.BootEnvironments1.manage").await?;
         let mountpoint = {
             let data = self.data.read().unwrap();
             let mountpoint = self
@@ -1084,11 +1088,10 @@ impl<T: Client + 'static> BootEnvironmentManager<T> {
         mountpoint: &str,
         read_only: bool,
         beroot: &str,
+        #[zbus(header)] header: zbus::message::Header<'_>,
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> zbus::fdo::Result<PathBuf> {
-        // Note: this is not a privileged operation (yet), because mounting a
-        // boot environment doesn't give you any more permissions to modify it
-        // than you already have.
+        check_authorization(conn, &header, "ca.kamacite.BootEnvironments1.manage").await?;
         let mode = if read_only {
             MountMode::ReadOnly
         } else {
@@ -1122,8 +1125,10 @@ impl<T: Client + 'static> BootEnvironmentManager<T> {
         name: &str,
         force: bool,
         beroot: &str,
+        #[zbus(header)] header: zbus::message::Header<'_>,
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> zbus::fdo::Result<String> {
+        check_authorization(conn, &header, "ca.kamacite.BootEnvironments1.manage").await?;
         let mountpoint = self
             .client
             .unmount(name, force, root_from_arg(beroot)?.as_ref())?

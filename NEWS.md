@@ -19,6 +19,10 @@
 * The systemd service that ends temporary activations is now always enabled.
   Previously `beadm activate -t` was permanent unless you enabled it yourself.
 
+* The `Mount` and `Unmount` D-Bus methods now require authorization, like all
+  other operations that make changes. Previously any local user could mount or
+  unmount any dataset at any path, potentially threatening the running system.
+
 # beadm v0.2.2
 
 * Mounting an already-mounted boot environment is now a no-op.
