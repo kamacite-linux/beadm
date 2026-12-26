@@ -46,6 +46,9 @@ pub enum Error {
     #[error("Boot environment name '{name}' is currently mounted at '{mountpoint}'")]
     Mounted { name: String, mountpoint: String },
 
+    #[error("Boot environment '{name}' is already mounted read-write at '{mountpoint}'")]
+    MountedReadWrite { name: String, mountpoint: String },
+
     #[error("Boot environment '{name}' must be mounted to access its contents")]
     NotMounted { name: String },
 
@@ -81,6 +84,7 @@ impl From<Error> for zbus::fdo::Error {
             Error::InvalidName { .. } => zbus::fdo::Error::InvalidArgs(err.to_string()),
             Error::InvalidPath { .. } => zbus::fdo::Error::InvalidArgs(err.to_string()),
             Error::Mounted { .. } => zbus::fdo::Error::NotSupported(err.to_string()),
+            Error::MountedReadWrite { .. } => zbus::fdo::Error::NotSupported(err.to_string()),
             Error::NotMounted { .. } => zbus::fdo::Error::NotSupported(err.to_string()),
             Error::InvalidProp { .. } => zbus::fdo::Error::InvalidArgs(err.to_string()),
             Error::NoActiveBootEnvironment => zbus::fdo::Error::Failed(err.to_string()),

@@ -143,6 +143,8 @@ same installation) on a single system.
 
 	*-s* _mode_
 		Mount as read/write (_rw_) or read-only (_ro_). Default is _rw_.
+		Requesting _ro_ fails if the boot environment is already mounted
+		read/write.
 
 *unmount* [*-f*] _name_ ++
 *umount* [*-f*] _name_

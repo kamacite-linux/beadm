@@ -331,7 +331,7 @@ impl Client for LibZfsClient {
         &self,
         be_name: &str,
         mountpoint: Option<&Path>,
-        _mode: MountMode,
+        mode: MountMode,
         root: Option<&Root>,
     ) -> Result<PathBuf, Error> {
         let be_path = self.effective_root(root)?.append(be_name)?;
@@ -341,11 +341,17 @@ impl Client for LibZfsClient {
         // Check if it's already mounted. Otherwise zfs_mount_at() seems to
         // create a second mountpoint, which is not ideal.
         if let Some(existing) = dataset.get_mountpoint() {
-            if mountpoint.map_or_else(|| true, |mp| mp == existing) {
-                // We're already done.
-                return Ok(existing);
+            if mountpoint.is_some_and(|mp| mp != existing) {
+                return Err(Error::mounted(be_name, &existing));
             }
-            return Err(Error::mounted(be_name, &existing));
+            // Don't report success for a mount that would still allow writes.
+            if matches!(mode, MountMode::ReadOnly) && !is_read_only(&existing)? {
+                return Err(Error::MountedReadWrite {
+                    name: be_name.to_string(),
+                    mountpoint: existing.display().to_string(),
+                });
+            }
+            return Ok(existing);
         }
 
         let mountpoint = if let Some(mp) = mountpoint {
@@ -360,7 +366,7 @@ impl Client for LibZfsClient {
         };
 
         // TODO: Support recursively mounting child datasets.
-        dataset.mount_at(&lzh, mountpoint.as_os_str())?;
+        dataset.mount_at(&lzh, mountpoint.as_os_str(), mode)?;
         Ok(mountpoint)
     }
 
@@ -880,13 +886,21 @@ impl Dataset {
     }
 
     /// Mount this dataset at the specified path.
-    pub fn mount_at(&self, lzh: &LibHandle, mountpoint: &OsStr) -> Result<(), Error> {
+    pub fn mount_at(
+        &self,
+        lzh: &LibHandle,
+        mountpoint: &OsStr,
+        mode: MountMode,
+    ) -> Result<(), Error> {
         let c_mountpoint = CString::new(mountpoint.as_bytes()).map_err(|_| Error::InvalidPath {
             path: mountpoint.display().to_string(),
         })?;
-        let result = unsafe {
-            ffi::zfs_mount_at(self.handle.as_ptr(), ptr::null(), 0, c_mountpoint.as_ptr())
+        let options = match mode {
+            MountMode::ReadOnly => c"ro".as_ptr(),
+            MountMode::ReadWrite => ptr::null(), // Use the defaults.
         };
+        let result =
+            unsafe { ffi::zfs_mount_at(self.handle.as_ptr(), options, 0, c_mountpoint.as_ptr()) };
         if result != 0 {
             // TODO: zfs_mount_at() sets regular ELOOP, ENOENT, ENOTDIR, EPERM,
             // EBUSY via errno. We should convert these to the relevant errors
@@ -1709,6 +1723,20 @@ fn get_active_boot_environment_root() -> Result<Root, Error> {
     Ok(Root::from(parent))
 }
 
+/// Whether the filesystem mounted at this path is read-only.
+fn is_read_only(path: &Path) -> Result<bool, Error> {
+    let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| Error::InvalidPath {
+        path: path.display().to_string(),
+    })?;
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    if unsafe { libc::statvfs(c_path.as_ptr(), stats.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    // SAFETY: statvfs() initializes the struct when it succeeds.
+    let stats = unsafe { stats.assume_init() };
+    Ok(stats.f_flag & libc::ST_RDONLY != 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1844,6 +1872,13 @@ mod tests {
         let temp_hostid = temp_root_dir.join("etc/hostid");
         std::fs::write(&temp_hostid, vec![0x00]).unwrap();
         assert!(read_hostid(Some(temp_root_dir)).is_err());
+    }
+
+    #[test]
+    fn test_is_read_only() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        assert!(!is_read_only(temp_dir.path()).unwrap());
+        assert!(is_read_only(Path::new("/path/that/does/not/exist")).is_err());
     }
 
     #[test]
@@ -2002,9 +2037,9 @@ mod ffi {
         // Mount operations
         pub fn zfs_mount_at(
             zhp: *mut ZfsHandle,
-            path: *const c_char,
+            options: *const c_char,
             flags: c_int,
-            fstype: *const c_char,
+            mountpoint: *const c_char,
         ) -> c_int;
         pub fn zfs_unmount(zhp: *mut ZfsHandle, mountpoint: *const c_char, flags: c_int) -> c_int;
         pub fn zfs_is_mounted(zhp: *mut ZfsHandle, where_: *mut *mut c_char) -> c_int;

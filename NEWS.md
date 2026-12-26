@@ -5,6 +5,11 @@
 
 * `beadm rename` no longer unmounts and remounts mounted boot environments.
 
+* `beadm mount -s ro` now mounts boot environments read-only. Previously the
+  mode was ignored, and they were mounted read-write. Requesting a read-only
+  mount of a boot environment that is already mounted read-write is now an
+  error.
+
 # beadm v0.2.2
 
 * Mounting an already-mounted boot environment is now a no-op.
