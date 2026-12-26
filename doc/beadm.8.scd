@@ -95,7 +95,8 @@ same installation) on a single system.
 	Destroy an existing boot environment or snapshot.
 
 	_name_ | _name@snapshot_
-		The boot environment or snapshot to destroy.
+		The boot environment or snapshot to destroy. Snapshots that back other boot
+		environments cannot be destroyed.
 
 	*-f*
 		Forcefully unmount the boot environment if needed.

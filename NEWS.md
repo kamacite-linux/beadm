@@ -1,5 +1,9 @@
 # beadm (development version)
 
+* `beadm destroy` now refuses to destroy a snapshot that backs another boot
+  environment. This better matches the behaviour of `beadm` on illumos and
+  FreeBSD's `bectl`.
+
 # beadm v0.2.3
 
 * The APT hook now respects a `ca.kamacite:auto-snapshot=false` property. This

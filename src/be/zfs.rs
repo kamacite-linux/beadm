@@ -299,25 +299,18 @@ impl Client for LibZfsClient {
                 let path = root.append(name)?.snapshot(snapshot)?;
                 let dataset = Dataset::snapshot(&lzh, &path)?;
 
-                // If this snapshot is the basis for any clones, we need to
-                // promote one of them first, ideally the oldest one.
-                let mut oldest_clone: Option<DatasetName> = None;
-                let mut oldest_time: i64 = i64::MAX;
-                dataset.iter_clones(&lzh, false, |clone| {
-                    // TODO: Do we need to verify the origin property matches
-                    // here?
-                    if let Some(name) = clone.get_name() {
-                        let creation_time = clone.get_creation_time();
-                        if creation_time < oldest_time {
-                            oldest_time = creation_time;
-                            oldest_clone = Some(name);
-                        }
-                    }
-                    Ok(())
-                })?;
-                if let Some(name) = oldest_clone {
-                    let target = Dataset::filesystem(&lzh, &name)?;
-                    target.promote(&lzh)?;
+                let clones = dataset.get_clones(&lzh)?;
+                if !clones.is_empty() {
+                    // Prefer the names of boot environments to full paths.
+                    let prefix = format!("{}/", root.to_string());
+                    let clones = clones
+                        .iter()
+                        .map(|clone| clone.strip_prefix(&prefix).unwrap_or(clone).to_string())
+                        .collect();
+                    return Err(Error::HasClones {
+                        name: target.to_string(),
+                        clones,
+                    });
                 }
 
                 dataset
@@ -794,15 +787,17 @@ impl Dataset {
         Dataset::snapshot(lzh, snapshot_path)
     }
 
-    /// Get the dataset name.
+    /// Get the dataset name, provided it is one that we support.
     pub fn get_name(&self) -> Option<DatasetName> {
-        let name_ptr = unsafe { ffi::zfs_get_name(self.handle.as_ptr()) };
-        if name_ptr.is_null() {
-            // The libzfs API claims this is not possible.
-            return None;
-        }
-        let cstr = unsafe { CStr::from_ptr(name_ptr) };
-        DatasetName::new(&cstr.to_string_lossy()).ok()
+        DatasetName::new(&self.get_raw_name()).ok()
+    }
+
+    /// Get the dataset name as reported by ZFS, which is less strict than we
+    /// are about what is allowed.
+    pub fn get_raw_name(&self) -> String {
+        // SAFETY: This points into the handle itself, and is never null.
+        let name = unsafe { CStr::from_ptr(ffi::zfs_get_name(self.handle.as_ptr())) };
+        name.to_string_lossy().to_string()
     }
 
     /// Get the dataset's current mountpoint if it is mounted.
@@ -840,6 +835,13 @@ impl Dataset {
     pub fn get_creation_time(&self) -> i64 {
         self.get_numeric_property(ffi::ZFS_PROP_CREATION)
             .unwrap_or(0) as i64
+    }
+
+    /// Get the transaction group this dataset was created in. Unlike the
+    /// creation time, this always reflects the order of events.
+    pub fn get_created_txg(&self) -> u64 {
+        self.get_numeric_property(ffi::ZFS_PROP_CREATETXG)
+            .unwrap_or(0)
     }
 
     /// Get the GUID of this dataset.
@@ -1008,6 +1010,21 @@ impl Dataset {
         }
 
         Ok(())
+    }
+
+    /// Get the names of filesystems cloned from this snapshot, oldest first.
+    pub fn get_clones(&self, lzh: &LibHandle) -> Result<Vec<String>, Error> {
+        let name = self.get_raw_name();
+        let mut clones = Vec::new();
+        self.iter_clones(lzh, false, |dependent| {
+            // Anything that depends on a clone is included here, too.
+            if dependent.get_property(ffi::ZFS_PROP_ORIGIN).as_ref() == Some(&name) {
+                clones.push((dependent.get_created_txg(), dependent.get_raw_name()));
+            }
+            Ok(())
+        })?;
+        clones.sort();
+        Ok(clones.into_iter().map(|(_, name)| name).collect())
     }
 
     /// Get the canmount property of this dataset.
@@ -1963,7 +1980,9 @@ mod ffi {
     // ZFS property constants from sys/fs/zfs.h
     pub const ZFS_PROP_CREATION: c_int = 1;
     pub const ZFS_PROP_USED: c_int = 2;
+    pub const ZFS_PROP_ORIGIN: c_int = 7;
     pub const ZFS_PROP_MOUNTPOINT: c_int = 13;
+    pub const ZFS_PROP_CREATETXG: c_int = 26;
     pub const ZFS_PROP_CANMOUNT: c_int = 28;
     pub const ZFS_PROP_GUID: c_int = 42;
 

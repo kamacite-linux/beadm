@@ -37,6 +37,9 @@ pub enum Error {
     #[error("Boot environment '{name}' has snapshots and cannot be destroyed")]
     HasSnapshots { name: String },
 
+    #[error("Snapshot '{name}' cannot be destroyed because it has clones: {}", clones.join(", "))]
+    HasClones { name: String, clones: Vec<String> },
+
     #[error("Invalid boot environment name '{name}': {reason}")]
     InvalidName { name: String, reason: String },
 
@@ -81,6 +84,7 @@ impl From<Error> for zbus::fdo::Error {
             Error::MountPointInUse { .. } => zbus::fdo::Error::NotSupported(err.to_string()),
             Error::CannotDestroyActive { .. } => zbus::fdo::Error::NotSupported(err.to_string()),
             Error::HasSnapshots { .. } => zbus::fdo::Error::NotSupported(err.to_string()),
+            Error::HasClones { .. } => zbus::fdo::Error::NotSupported(err.to_string()),
             Error::InvalidName { .. } => zbus::fdo::Error::InvalidArgs(err.to_string()),
             Error::InvalidPath { .. } => zbus::fdo::Error::InvalidArgs(err.to_string()),
             Error::Mounted { .. } => zbus::fdo::Error::NotSupported(err.to_string()),
