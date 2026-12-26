@@ -948,16 +948,12 @@ impl<T: Client + 'static> BootEnvironmentManager<T> {
             Some(source.parse::<Label>()?)
         };
 
-        self.client.create(
-            name,
-            desc,
-            src.as_ref(),
-            &properties,
-            root_from_arg(beroot)?.as_ref(),
-        )?;
+        let root = root_from_arg(beroot)?;
+        self.client
+            .create(name, desc, src.as_ref(), &properties, root.as_ref())?;
 
         // Get the newly created BE to find its GUID
-        let bes = self.client.get_boot_environments(None)?;
+        let bes = self.client.get_boot_environments(root.as_ref())?;
         let guid = bes
             .into_iter()
             .find(|be| be.name == name)
@@ -991,13 +987,12 @@ impl<T: Client + 'static> BootEnvironmentManager<T> {
         } else {
             Some(description)
         };
+        let root = root_from_arg(beroot)?;
         self.client
-            .create_empty(name, desc, None, &properties, None)?;
+            .create_empty(name, desc, None, &properties, root.as_ref())?;
 
         // Get the newly created BE to find its GUID
-        let bes = self
-            .client
-            .get_boot_environments(root_from_arg(beroot)?.as_ref())?;
+        let bes = self.client.get_boot_environments(root.as_ref())?;
         let guid = bes
             .into_iter()
             .find(|be| be.name == name)

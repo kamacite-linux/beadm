@@ -13,6 +13,9 @@
 * `beadm create --empty` and `beadm activate -T` no longer fail when using the
   D-Bus service.
 
+* Creating boot environments in another root with `beadm -r` now works when using
+  the D-Bus service. Previously `--empty` would use the default root instead.
+
 # beadm v0.2.2
 
 * Mounting an already-mounted boot environment is now a no-op.
