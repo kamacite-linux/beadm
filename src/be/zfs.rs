@@ -410,11 +410,7 @@ impl Client for LibZfsClient {
             .rename(
                 &lzh,
                 &new_path,
-                ffi::RenameFlags {
-                    recursive: 0,
-                    nounmount: 1, // Leave boot environment mounts in place.
-                    forceunmount: 0,
-                },
+                ffi::RenameFlags::NOUNMOUNT, // Leave boot environment mounts in place.
             )
             .map_err(|err| {
                 // Special casing for EZFS_EEXIST.
@@ -1949,12 +1945,18 @@ mod ffi {
     pub type ZfsProp = c_int;
     pub type ZpoolProp = c_int;
 
-    // Rename flags structure matching libzfs.h
+    // Rename flags structure matching libzfs.h, where the flags are single-bit
+    // fields sharing one unsigned int.
     #[repr(C)]
     pub struct RenameFlags {
-        pub recursive: c_uint,    // : 1 bit field
-        pub nounmount: c_uint,    // : 1 bit field
-        pub forceunmount: c_uint, // : 1 bit field
+        bits: c_uint,
+    }
+
+    #[allow(dead_code)]
+    impl RenameFlags {
+        pub const RECURSIVE: Self = Self { bits: 1 << 0 };
+        pub const NOUNMOUNT: Self = Self { bits: 1 << 1 };
+        pub const FORCEUNMOUNT: Self = Self { bits: 1 << 2 };
     }
 
     // The subset of error codes in libzfs.h we pay special attention to.

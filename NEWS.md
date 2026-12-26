@@ -3,6 +3,8 @@
 * The APT hook now respects a `ca.kamacite:auto-snapshot=false` property. This
   allows boot environments to opt out of automatic snapshots.
 
+* `beadm rename` no longer unmounts and remounts mounted boot environments.
+
 # beadm v0.2.2
 
 * Mounting an already-mounted boot environment is now a no-op.
