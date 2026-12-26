@@ -703,9 +703,6 @@ struct Dataset {
     handle: ptr::NonNull<ffi::ZfsHandle>,
 }
 
-/// An unowned variant of [`Dataset`].
-type UnownedDataset = std::mem::ManuallyDrop<Dataset>;
-
 impl Dataset {
     /// Open a ZFS dataset with the given name and type.
     pub fn open(lzh: &LibHandle, name: &DatasetName, zfs_type: c_int) -> Result<Self, Error> {
@@ -748,18 +745,16 @@ impl Dataset {
         })
     }
 
-    /// Create a Dataset from an existing handle with an externally-managed
-    /// lifetime. The resulting [`UnownedDataset`] will not be automatically
-    /// closed when dropped.
+    /// Take ownership of an existing handle.
     ///
     /// # Safety
     ///
-    /// The pointer must be non-null.
-    pub unsafe fn from_ptr(ptr: *mut ffi::ZfsHandle) -> UnownedDataset {
-        let dataset = Dataset {
+    /// The pointer must be non-null, and must not be used (or closed)
+    /// elsewhere.
+    pub unsafe fn from_ptr(ptr: *mut ffi::ZfsHandle) -> Self {
+        Dataset {
             handle: unsafe { ptr::NonNull::new_unchecked(ptr) },
-        };
-        std::mem::ManuallyDrop::new(dataset)
+        }
     }
 
     /// Create a new ZFS filesystem.
