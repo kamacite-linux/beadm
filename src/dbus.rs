@@ -95,12 +95,11 @@ impl Client for ClientProxy {
         &self,
         be_name: &str,
         description: Option<&str>,
-        host_id: Option<&str>,
+        _host_id: Option<&str>,
         properties: &[String],
         root: Option<&Root>,
     ) -> Result<(), Error> {
         let desc = description.unwrap_or("");
-        let hid = host_id.unwrap_or("");
         let props: Vec<String> = properties.to_vec();
         let beroot = root.map(|r| r.as_str()).unwrap_or_default();
         self.connection.call_method(
@@ -108,7 +107,7 @@ impl Client for ClientProxy {
             BOOT_ENV_PATH,
             Some(MANAGER_INTERFACE),
             "CreateEmpty",
-            &(be_name, desc, hid, props, beroot),
+            &(be_name, desc, props, beroot),
         )?;
         Ok(())
     }
@@ -227,7 +226,7 @@ impl Client for ClientProxy {
             Some(SERVICE_NAME),
             BOOT_ENV_PATH,
             Some(MANAGER_INTERFACE),
-            "ClearBootOnce",
+            "ClearTemporaryActivations",
             &(beroot,),
         )?;
         Ok(())

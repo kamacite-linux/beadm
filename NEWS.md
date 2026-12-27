@@ -10,6 +10,9 @@
   mount of a boot environment that is already mounted read-write is now an
   error.
 
+* `beadm create --empty` and `beadm activate -T` no longer fail when using the
+  D-Bus service.
+
 # beadm v0.2.2
 
 * Mounting an already-mounted boot environment is now a no-op.
