@@ -82,7 +82,7 @@ has_dinit = import('fs').is_dir(dinit_conf_dir)
 
 enable_dinit = get_option('dinit').auto() and has_dinit
 if get_option('dinit').enabled()
-        enable_dinit_hook = true
+        enable_dinit = true
 endif
 
 if enable_dinit
