@@ -1259,13 +1259,13 @@ async fn check_authorization(
     conn: &zbus::Connection,
     header: &zbus::message::Header<'_>,
     action_id: &str,
-) -> Result<(), zbus::Error> {
+) -> zbus::fdo::Result<()> {
     // Check if the sender is privileged (i.e. root, currently).
     let sender_name = match header.sender() {
         Some(name) => zbus::names::BusName::Unique(name.clone()),
         None => {
             tracing::error!(action_id, "Denying authorization due to missing sender");
-            return Err(zbus::fdo::Error::AccessDenied("Access denied".to_string()).into());
+            return Err(zbus::fdo::Error::AccessDenied("Access denied".to_string()));
         }
     };
     let dbus_proxy = zbus::fdo::DBusProxy::new(conn).await?;
@@ -1289,7 +1289,7 @@ async fn check_authorization(
                 error = e.to_string(),
                 "Denying authorization due to invalid subject"
             );
-            return Err(zbus::fdo::Error::AccessDenied("Access denied".to_string()).into());
+            return Err(zbus::fdo::Error::AccessDenied("Access denied".to_string()));
         }
     };
     let result = proxy
@@ -1316,11 +1316,10 @@ async fn check_authorization(
         tracing::debug!(action_id, "Authorization requires user interaction");
         Err(zbus::fdo::Error::InteractiveAuthorizationRequired(
             "Interactive authorization required".to_string(),
-        )
-        .into())
+        ))
     } else {
         tracing::debug!(action_id, "Authorization failed");
-        Err(zbus::fdo::Error::AccessDenied("Access denied".to_string()).into())
+        Err(zbus::fdo::Error::AccessDenied("Access denied".to_string()))
     }
 }
 
