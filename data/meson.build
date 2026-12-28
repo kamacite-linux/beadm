@@ -8,6 +8,11 @@ if enable_systemd
                 output : '@BASENAME@')
 
         install_data(clear_boot_once_service, install_dir : unit_dir)
+
+        # Temporary activations rely on this service, so it is always enabled.
+        install_symlink('beadm-clear-boot-once.service',
+                        pointing_to : '../beadm-clear-boot-once.service',
+                        install_dir : unit_dir / 'multi-user.target.wants')
 elif enable_dinit
         # "Clear boot once" dinit service
         clear_boot_once_service = configure_file(

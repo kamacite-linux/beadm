@@ -16,6 +16,9 @@
 * Creating boot environments in another root with `beadm -r` now works when using
   the D-Bus service. Previously `--empty` would use the default root instead.
 
+* The systemd service that ends temporary activations is now always enabled.
+  Previously `beadm activate -t` was permanent unless you enabled it yourself.
+
 # beadm v0.2.2
 
 * Mounting an already-mounted boot environment is now a no-op.

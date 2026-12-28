@@ -8,6 +8,3 @@ ConditionPathExists=/dev/zfs
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=@bindir@/beadm --client=libzfs activate -T
-
-[Install]
-WantedBy=multi-user.target
