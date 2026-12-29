@@ -138,8 +138,8 @@ same installation) on a single system.
 		mountpoint changed.
 
 	_mountpoint_
-		A mount point. If omitted, creates a temporary mount in _/tmp_ and prints the
-		path to stdout.
+		A mount point. If omitted, creates a temporary mount in _/run/be_ and prints
+		the path to stdout.
 
 	*-s* _mode_
 		Mount as read/write (_rw_) or read-only (_ro_). Default is _rw_.

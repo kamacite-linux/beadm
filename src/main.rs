@@ -192,7 +192,7 @@ enum Commands {
         #[arg(value_name = "name")]
         be_name: String,
 
-        /// A mount point (if omitted, creates a temporary mount in /tmp).
+        /// A mount point (if omitted, creates a temporary mount in /run/be).
         #[arg(value_name = "mountpoint", value_hint = clap::ValueHint::DirPath)]
         mountpoint: Option<PathBuf>,
 
