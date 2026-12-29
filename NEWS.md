@@ -1,3 +1,5 @@
+# beadm (development version)
+
 # beadm v0.2.3
 
 * The APT hook now respects a `ca.kamacite:auto-snapshot=false` property. This
