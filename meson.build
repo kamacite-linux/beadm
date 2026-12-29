@@ -2,7 +2,7 @@
 
 project('beadm',
         'rust',
-        version : '0.2.3-dev',
+        version : '0.2.3',
         meson_version : '>=0.61.0',
         default_options : ['warning_level=2'])
 

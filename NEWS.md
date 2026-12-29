@@ -1,4 +1,4 @@
-# beadm (development version)
+# beadm v0.2.3
 
 * The APT hook now respects a `ca.kamacite:auto-snapshot=false` property. This
   allows boot environments to opt out of automatic snapshots.
