@@ -19,7 +19,7 @@ beadm - Boot Environment Administration
 *beadm* *umount* [*-f*] _name_ ++
 *beadm* *rename* _name_ _new-name_ ++
 *beadm* *describe* { _name_ | _name@snapshot_ } _desc_ ++
-*beadm* *rollback* [*-s*] _name_ _snapshot_ ++
+*beadm* *rollback* [*-s*] { _name_ _snapshot_ | _name@snapshot_ } ++
 *beadm* *init* _pool_ ++
 *beadm* *daemon*
 
@@ -181,16 +181,13 @@ same installation) on a single system.
 	_desc_
 		The description to set.
 
-*rollback* [*-s*] _name_ _snapshot_
+*rollback* [*-s*] { _name_ _snapshot_ | _name@snapshot_ }
 
 	Roll back a boot environment to an earlier snapshot. Without *-s* this must be
 	the most recent one.
 
-	_name_
-		The boot environment to roll back.
-
-	_snapshot_
-		The snapshot name to roll back to.
+	_name_ _snapshot_ | _name@snapshot_
+		The boot environment snapshot to roll back to.
 
 	*-s*
 		Destroy newer snapshots of the boot environment if needed. Snapshots that

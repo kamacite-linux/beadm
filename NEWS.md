@@ -19,6 +19,9 @@
   `-s` flag is passed. This departs from `beadm` on illumos but now mirrors the
   semantics of `zfs rollback`, instead, erring on the side of safety.
 
+* `beadm rollback` now accepts a `name@snapshot` target, matching the form used
+  by the `beadm snapshot`, `beadm destroy`, and `beadm describe` subcommands.
+
 # beadm v0.2.3
 
 * The APT hook now respects a `ca.kamacite:auto-snapshot=false` property. This

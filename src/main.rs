@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use chrono::TimeZone;
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
 
 use be::{
     BootEnvironment, Client, EmulatorClient, Error, Label, LibZfsClient, MountMode, Root, Snapshot,
@@ -239,13 +239,14 @@ enum Commands {
     },
     /// Roll back a boot environment to an earlier snapshot.
     Rollback {
-        /// The boot environment.
-        #[arg(value_name = "name")]
-        be_name: String,
+        /// The boot environment and snapshot (in the form 'name snapshot' or
+        /// 'name@snapshot').
+        #[arg(value_name = "name | name@snapshot")]
+        target: Label,
 
-        /// The snapshot name.
+        /// The snapshot name, unless given as 'name@snapshot'.
         #[arg(value_name = "snapshot")]
-        snapshot: String,
+        snapshot: Option<String>,
 
         /// Destroy newer snapshots of the boot environment if needed.
         #[arg(short = 's')]
@@ -520,6 +521,31 @@ fn print_boot_environments<T: Client>(
     Ok(())
 }
 
+/// Get the boot environment and snapshot name from the arguments to
+/// `beadm rollback`, which must include exactly one snapshot.
+fn rollback_target<'a>(
+    target: &'a Label,
+    snapshot: Option<&'a str>,
+) -> Result<(&'a str, &'a str), clap::Error> {
+    let (kind, message) = match (target, snapshot) {
+        (Label::Name(name), Some(snapshot)) => return Ok((name, snapshot)),
+        (Label::Snapshot(name, snapshot), None) => return Ok((name, snapshot)),
+        (Label::Name(_), None) => (
+            ErrorKind::MissingRequiredArgument,
+            "a snapshot to roll back to is required".to_string(),
+        ),
+        (Label::Snapshot(..), Some(snapshot)) => (
+            ErrorKind::ArgumentConflict,
+            format!("'{target}' already includes a snapshot, but '{snapshot}' was also given"),
+        ),
+    };
+    let mut cli = Cli::command();
+    cli.build();
+    // SAFETY: Safe because the subcommand always exists.
+    let command = cli.find_subcommand_mut("rollback").unwrap();
+    Err(command.error(kind, message))
+}
+
 fn execute_command<T: Client + 'static>(
     command: &Commands,
     root: Option<&Root>,
@@ -679,10 +705,12 @@ fn execute_command<T: Client + 'static>(
             Ok(())
         }
         Commands::Rollback {
-            be_name,
+            target,
             snapshot,
             destroy_snapshots,
         } => {
+            let (be_name, snapshot) =
+                rollback_target(target, snapshot.as_deref()).unwrap_or_else(|e| e.exit());
             client
                 .rollback(be_name, snapshot, *destroy_snapshots, root)
                 .context("Failed to rollback to snapshot")?;
@@ -794,8 +822,36 @@ mod tests {
 
     #[test]
     fn verify_cli() {
-        use clap::CommandFactory;
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn test_rollback_arguments() {
+        fn parse(args: &[&str]) -> Result<(String, String), ErrorKind> {
+            let cli = Cli::try_parse_from(["beadm", "rollback"].iter().chain(args))
+                .map_err(|e| e.kind())?;
+            let Commands::Rollback {
+                target, snapshot, ..
+            } = cli.command
+            else {
+                panic!("expected the rollback command");
+            };
+            rollback_target(&target, snapshot.as_deref())
+                .map(|(name, snapshot)| (name.to_string(), snapshot.to_string()))
+                .map_err(|e| e.kind())
+        }
+
+        let expected = Ok(("alt".to_string(), "backup".to_string()));
+        assert_eq!(parse(&["alt", "backup"]), expected);
+        assert_eq!(parse(&["alt@backup"]), expected);
+        assert_eq!(parse(&["-s", "alt@backup"]), expected);
+
+        assert_eq!(parse(&["alt"]), Err(ErrorKind::MissingRequiredArgument));
+        assert_eq!(
+            parse(&["alt@backup", "backup"]),
+            Err(ErrorKind::ArgumentConflict)
+        );
+        assert_eq!(parse(&["alt@"]), Err(ErrorKind::ValueValidation));
     }
 
     #[test]
