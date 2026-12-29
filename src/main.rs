@@ -246,6 +246,10 @@ enum Commands {
         /// The snapshot name.
         #[arg(value_name = "snapshot")]
         snapshot: String,
+
+        /// Destroy newer snapshots of the boot environment if needed.
+        #[arg(short = 's')]
+        destroy_snapshots: bool,
     },
     /// Get the host ID from a boot environment.
     #[command(hide = true)]
@@ -674,9 +678,13 @@ fn execute_command<T: Client + 'static>(
             }
             Ok(())
         }
-        Commands::Rollback { be_name, snapshot } => {
+        Commands::Rollback {
+            be_name,
+            snapshot,
+            destroy_snapshots,
+        } => {
             client
-                .rollback(be_name, snapshot, root)
+                .rollback(be_name, snapshot, *destroy_snapshots, root)
                 .context("Failed to rollback to snapshot")?;
             println!("Rolled back to '{}'.", snapshot);
             Ok(())

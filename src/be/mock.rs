@@ -529,7 +529,13 @@ impl Client for EmulatorClient {
         Ok(())
     }
 
-    fn rollback(&self, be_name: &str, _snapshot: &str, root: Option<&Root>) -> Result<(), Error> {
+    fn rollback(
+        &self,
+        be_name: &str,
+        _snapshot: &str,
+        _destroy_snapshots: bool,
+        root: Option<&Root>,
+    ) -> Result<(), Error> {
         let root = self.effective_root(root);
         if !self
             .bes

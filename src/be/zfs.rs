@@ -448,14 +448,53 @@ impl Client for LibZfsClient {
         zpool.set_bootfs(&lzh, &dataset)
     }
 
-    fn rollback(&self, be_name: &str, snapshot: &str, root: Option<&Root>) -> Result<(), Error> {
+    fn rollback(
+        &self,
+        be_name: &str,
+        snapshot: &str,
+        destroy_snapshots: bool,
+        root: Option<&Root>,
+    ) -> Result<(), Error> {
         let root = self.effective_root(root)?;
         let lzh = LibHandle::get();
         let be_path = root.append(be_name)?;
         let be_dataset = Dataset::filesystem(&lzh, &be_path)?;
         let snap_path = be_path.snapshot(snapshot)?;
         let snap_dataset = Dataset::snapshot(&lzh, &snap_path)?;
-        be_dataset.rollback_to(&lzh, &snap_dataset)
+        let target = relative_name(&root, &snap_path.to_string());
+
+        // ZFS only allows rolling back to the most recent snapshot, so we need
+        // to destroy any newer ones first.
+        let target_txg = snap_dataset
+            .get_numeric_property(ffi::ZFS_PROP_CREATETXG)
+            .ok_or_else(|| lzh.libzfs_error())?;
+        let mut newer = Vec::new();
+        be_dataset.iter_snapshots(&lzh, |snapshot| {
+            if snapshot.get_created_txg() > target_txg {
+                newer.push(SnapshotStatus::new(&lzh, snapshot)?);
+            }
+            Ok(())
+        })?;
+        newer.sort_by_key(|snapshot| snapshot.created_txg);
+        check_newer_snapshots(&root, &target, &newer, destroy_snapshots)?;
+
+        // The same is true of bookmarks, but we don't manage those.
+        let mut bookmarks = Vec::new();
+        be_dataset.iter_bookmarks(|bookmark| {
+            if bookmark.get_created_txg() > target_txg {
+                bookmarks.push(relative_name(&root, &bookmark.get_raw_name()));
+            }
+            Ok(())
+        })?;
+        if !bookmarks.is_empty() {
+            return Err(Error::HasNewerBookmarks {
+                name: target,
+                bookmarks,
+            });
+        }
+
+        Dataset::destroy_snapshots(&lzh, newer.iter().map(|s| s.name.as_str()))?;
+        be_dataset.rollback_to(&snap_dataset)
     }
 
     fn get_boot_environments(&self, root: Option<&Root>) -> Result<Vec<BootEnvironment>, Error> {
@@ -923,12 +962,20 @@ impl Dataset {
         Ok(())
     }
 
-    /// Rollback this dataset to the specified snapshot.
-    pub fn rollback_to(&self, lzh: &LibHandle, snapshot: &Dataset) -> Result<(), Error> {
-        let result =
-            unsafe { ffi::zfs_rollback(self.handle.as_ptr(), snapshot.handle.as_ptr(), 0) };
+    /// Rollback this dataset to the specified snapshot, which must be the most
+    /// recent one.
+    ///
+    /// Note that zfs_rollback() would silently destroy any newer snapshots and
+    /// their clones. This fails instead.
+    pub fn rollback_to(&self, snapshot: &Dataset) -> Result<(), Error> {
+        let result = unsafe {
+            ffi::lzc_rollback_to(
+                ffi::zfs_get_name(self.handle.as_ptr()),
+                ffi::zfs_get_name(snapshot.handle.as_ptr()),
+            )
+        };
         if result != 0 {
-            return Err(lzh.libzfs_error().into());
+            return Err(std::io::Error::from_raw_os_error(result).into());
         }
         Ok(())
     }
@@ -990,6 +1037,30 @@ impl Dataset {
         // Check for iteration failures.
         if result != 0 {
             return Err(lzh.libzfs_error().into());
+        }
+
+        Ok(())
+    }
+
+    /// Iterate over the bookmarks of this dataset.
+    pub fn iter_bookmarks<F>(&self, callback: F) -> Result<(), Error>
+    where
+        F: FnMut(&Dataset) -> Result<(), Error>,
+    {
+        let mut data = IterData::from(callback);
+        let result = unsafe {
+            ffi::zfs_iter_bookmarks(self.handle.as_ptr(), iter_callback::<F>, data.as_mut_ptr())
+        };
+
+        // Check if the callback set an error.
+        if let Some(error) = data.error {
+            return Err(error);
+        }
+
+        // Check for iteration failures. Unlike the other iterators, this
+        // returns an errno.
+        if result != 0 {
+            return Err(std::io::Error::from_raw_os_error(result).into());
         }
 
         Ok(())
@@ -1303,6 +1374,36 @@ fn check_snapshot_conflict(
 fn is_child(root: &DatasetName, name: &str) -> bool {
     name.rsplit_once('/')
         .is_some_and(|(parent, _)| parent == root.to_string())
+}
+
+/// Check that we are allowed (and able) to destroy the snapshots that are newer
+/// than the target of a rollback.
+fn check_newer_snapshots(
+    root: &DatasetName,
+    target: &str,
+    newer: &[SnapshotStatus],
+    destroy_snapshots: bool,
+) -> Result<(), Error> {
+    if !destroy_snapshots && !newer.is_empty() {
+        return Err(Error::HasNewerSnapshots {
+            name: target.to_string(),
+            snapshots: newer.iter().map(|s| relative_name(root, &s.name)).collect(),
+        });
+    }
+    for snapshot in newer {
+        let name = relative_name(root, &snapshot.name);
+        if !snapshot.clones.is_empty() {
+            let clones = snapshot.clones.iter();
+            return Err(Error::HasClones {
+                name,
+                clones: clones.map(|clone| relative_name(root, clone)).collect(),
+            });
+        }
+        if snapshot.held {
+            return Err(Error::SnapshotHeld { name });
+        }
+    }
+    Ok(())
 }
 
 /// Shorten the name of a boot environment or snapshot to the form we use on the
@@ -1950,6 +2051,44 @@ mod tests {
     }
 
     #[test]
+    fn test_check_newer_snapshots() {
+        let root = DatasetName::new("tank/ROOT").unwrap();
+        let usage = |name: &str, held: bool, clones: &[&str]| SnapshotStatus {
+            name: format!("tank/ROOT/default@{name}"),
+            created_txg: 1,
+            held,
+            clones: clones.iter().map(|c| c.to_string()).collect(),
+        };
+        let check = |newer: &[SnapshotStatus], destroy_snapshots| {
+            check_newer_snapshots(&root, "default@1", newer, destroy_snapshots)
+                .map_err(|err| err.to_string())
+        };
+
+        assert_eq!(check(&[], false), Ok(()));
+        assert_eq!(check(&[], true), Ok(()));
+
+        let newer = [usage("2", false, &[]), usage("3", false, &[])];
+        assert_eq!(
+            check(&newer, false).unwrap_err(),
+            "Cannot roll back to 'default@1' without destroying newer snapshots: default@2, default@3"
+        );
+        assert_eq!(check(&newer, true), Ok(()));
+
+        let cloned = [
+            usage("2", false, &[]),
+            usage("3", false, &["tank/ROOT/new"]),
+        ];
+        assert_eq!(
+            check(&cloned, true).unwrap_err(),
+            "Snapshot 'default@3' cannot be destroyed because it has clones: new"
+        );
+        assert_eq!(
+            check(&[usage("2", true, &[])], true).unwrap_err(),
+            "Snapshot 'default@2' is held and cannot be destroyed"
+        );
+    }
+
+    #[test]
     fn test_dataset_name_pool() {
         let name = DatasetName::new("rpool/ROOT/default").unwrap();
         assert_eq!(name.pool().to_string(), "rpool");
@@ -2263,14 +2402,20 @@ mod ffi {
         // Rename operation
         pub fn zfs_rename(zhp: *mut ZfsHandle, target: *const c_char, flags: RenameFlags) -> c_int;
 
-        // Rollback operation
-        pub fn zfs_rollback(zhp: *mut ZfsHandle, snap: *mut ZfsHandle, force: c_int) -> c_int;
+        // Rollback operation (from libzfs_core)
+        pub fn lzc_rollback_to(fsname: *const c_char, snapname: *const c_char) -> c_int;
 
         // Promote operation
         pub fn zfs_promote(zhp: *mut ZfsHandle) -> c_int;
 
         // Iterator functions
         pub fn zfs_iter_children(
+            zhp: *mut ZfsHandle,
+            func: extern "C" fn(*mut ZfsHandle, *mut c_void) -> c_int,
+            data: *mut c_void,
+        ) -> c_int;
+
+        pub fn zfs_iter_bookmarks(
             zhp: *mut ZfsHandle,
             func: extern "C" fn(*mut ZfsHandle, *mut c_void) -> c_int,
             data: *mut c_void,

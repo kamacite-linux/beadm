@@ -232,14 +232,20 @@ impl Client for ClientProxy {
         Ok(())
     }
 
-    fn rollback(&self, be_name: &str, snapshot: &str, root: Option<&Root>) -> Result<(), Error> {
+    fn rollback(
+        &self,
+        be_name: &str,
+        snapshot: &str,
+        destroy_snapshots: bool,
+        root: Option<&Root>,
+    ) -> Result<(), Error> {
         let beroot = root.map(|r| r.as_str()).unwrap_or_default();
         self.connection.call_method(
             Some(SERVICE_NAME),
             BOOT_ENV_PATH,
             Some(MANAGER_INTERFACE),
             "Rollback",
-            &(be_name, snapshot, beroot),
+            &(be_name, snapshot, destroy_snapshots, beroot),
         )?;
         Ok(())
     }
@@ -701,6 +707,7 @@ impl<T: Client + 'static> BootEnvironmentObject<T> {
     async fn rollback(
         &self,
         snapshot: &str,
+        destroy_snapshots: bool,
         #[zbus(header)] header: zbus::message::Header<'_>,
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> zbus::fdo::Result<()> {
@@ -708,10 +715,11 @@ impl<T: Client + 'static> BootEnvironmentObject<T> {
         {
             let data = self.data.read().unwrap();
             self.client
-                .rollback(&data.name, snapshot, Some(&data.root))?;
+                .rollback(&data.name, snapshot, destroy_snapshots, Some(&data.root))?;
             tracing::info!(
                 name = data.name,
                 snapshot,
+                destroy_snapshots,
                 "Rolled boot environment back to snapshot"
             );
         }
@@ -1195,14 +1203,24 @@ impl<T: Client + 'static> BootEnvironmentManager<T> {
         &self,
         name: &str,
         snapshot: &str,
+        destroy_snapshots: bool,
         beroot: &str,
         #[zbus(header)] header: zbus::message::Header<'_>,
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> zbus::fdo::Result<()> {
         check_authorization(conn, &header, "ca.kamacite.BootEnvironments1.manage").await?;
-        self.client
-            .rollback(name, snapshot, root_from_arg(beroot)?.as_ref())?;
-        tracing::info!(name, snapshot, "Rolled boot environment back to snapshot");
+        self.client.rollback(
+            name,
+            snapshot,
+            destroy_snapshots,
+            root_from_arg(beroot)?.as_ref(),
+        )?;
+        tracing::info!(
+            name,
+            snapshot,
+            destroy_snapshots,
+            "Rolled boot environment back to snapshot"
+        );
         self.refresh(conn.object_server()).await?;
         Ok(())
     }

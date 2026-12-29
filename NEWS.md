@@ -15,6 +15,10 @@
   prefers to promote other boot environments over unrelated clones, too, like
   `beadm` on illumos.
 
+* `beadm rollback` now refuses to roll back past newer snapshots unless a new
+  `-s` flag is passed. This departs from `beadm` on illumos but now mirrors the
+  semantics of `zfs rollback`, instead, erring on the side of safety.
+
 # beadm v0.2.3
 
 * The APT hook now respects a `ca.kamacite:auto-snapshot=false` property. This

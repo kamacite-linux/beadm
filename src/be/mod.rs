@@ -49,6 +49,18 @@ pub enum Error {
     #[error("Snapshot '{name}' cannot be moved to a clone because '{existing}' already exists")]
     SnapshotConflict { name: String, existing: String },
 
+    #[error("Cannot roll back to '{name}' without destroying newer snapshots: {}", snapshots.join(", "))]
+    HasNewerSnapshots {
+        name: String,
+        snapshots: Vec<String>,
+    },
+
+    #[error("Cannot roll back to '{name}' because there are newer bookmarks: {}", bookmarks.join(", "))]
+    HasNewerBookmarks {
+        name: String,
+        bookmarks: Vec<String>,
+    },
+
     #[error("Invalid boot environment name '{name}': {reason}")]
     InvalidName { name: String, reason: String },
 
@@ -97,6 +109,8 @@ impl From<Error> for zbus::fdo::Error {
             Error::SnapshotHeld { .. } => zbus::fdo::Error::NotSupported(err.to_string()),
             Error::HasClones { .. } => zbus::fdo::Error::NotSupported(err.to_string()),
             Error::SnapshotConflict { .. } => zbus::fdo::Error::NotSupported(err.to_string()),
+            Error::HasNewerSnapshots { .. } => zbus::fdo::Error::NotSupported(err.to_string()),
+            Error::HasNewerBookmarks { .. } => zbus::fdo::Error::NotSupported(err.to_string()),
             Error::InvalidName { .. } => zbus::fdo::Error::InvalidArgs(err.to_string()),
             Error::InvalidPath { .. } => zbus::fdo::Error::InvalidArgs(err.to_string()),
             Error::Mounted { .. } => zbus::fdo::Error::NotSupported(err.to_string()),
@@ -388,7 +402,16 @@ pub trait Client: Send + Sync {
     /// Clear temporary boot environment activation.
     fn clear_boot_once(&self, root: Option<&Root>) -> Result<(), Error>;
 
-    fn rollback(&self, be_name: &str, snapshot: &str, root: Option<&Root>) -> Result<(), Error>;
+    /// Roll back to an earlier snapshot. This fails if there are any newer
+    /// snapshots, unless `destroy_snapshots` is set. Snapshots that have clones
+    /// are never destroyed.
+    fn rollback(
+        &self,
+        be_name: &str,
+        snapshot: &str,
+        destroy_snapshots: bool,
+        root: Option<&Root>,
+    ) -> Result<(), Error>;
 
     /// Get a snapshot of the boot environments.
     fn get_boot_environments(&self, root: Option<&Root>) -> Result<Vec<BootEnvironment>, Error>;
