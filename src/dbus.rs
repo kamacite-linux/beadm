@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use event_listener::Listener;
 use tracing;
@@ -477,6 +477,25 @@ impl<T: Client + 'static> BootEnvironmentObject<T> {
     async fn refresh(&self, conn: &zbus::Connection) -> Result<(), zbus::fdo::Error> {
         self.manager.refresh(conn.object_server()).await
     }
+
+    /// Run an operation on this boot environment, given its current name and
+    /// root.
+    ///
+    /// The cached name may be out of date, and could even refer to a different
+    /// boot environment by now, so it's not safe to use here.
+    fn with_current<F, R>(&self, operation: F) -> Result<R, Error>
+    where
+        F: FnOnce(&T, &str, &Root) -> Result<R, Error>,
+    {
+        let cached = self.data.read().unwrap().clone();
+        let client = self.manager.client();
+        let current = client
+            .get_boot_environments(Some(&cached.root))?
+            .into_iter()
+            .find(|be| be.guid == cached.guid)
+            .ok_or_else(|| Error::not_found(&cached.name))?;
+        operation(&client, &current.name, &current.root)
+    }
 }
 
 #[interface(name = "ca.kamacite.BootEnvironment")]
@@ -566,13 +585,11 @@ impl<T: Client + 'static> BootEnvironmentObject<T> {
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> zbus::fdo::Result<()> {
         check_authorization(conn, &header, "ca.kamacite.BootEnvironments1.manage").await?;
-        {
-            let data = self.data.read().unwrap();
-            self.manager
-                .client
-                .activate(&data.name, temporary, Some(&data.root))?;
-            tracing::info!(name = data.name, temporary, "Activated boot environment");
-        }
+        self.with_current(|client, name, root| {
+            client.activate(name, temporary, Some(root))?;
+            tracing::info!(name, temporary, "Activated boot environment");
+            Ok(())
+        })?;
         self.refresh(conn).await
     }
 
@@ -585,21 +602,12 @@ impl<T: Client + 'static> BootEnvironmentObject<T> {
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> zbus::fdo::Result<()> {
         check_authorization(conn, &header, "ca.kamacite.BootEnvironments1.manage").await?;
-        {
-            let data = self.data.read().unwrap();
-            self.manager.client.destroy(
-                &Label::Name(data.name.clone()),
-                force_unmount,
-                snapshots,
-                Some(&data.root),
-            )?;
-            tracing::info!(
-                name = data.name,
-                force_unmount,
-                snapshots,
-                "Destroyed boot environment"
-            );
-        }
+        self.with_current(|client, name, root| {
+            let label = Label::Name(name.to_string());
+            client.destroy(&label, force_unmount, snapshots, Some(root))?;
+            tracing::info!(name, force_unmount, snapshots, "Destroyed boot environment");
+            Ok(())
+        })?;
         self.refresh(conn).await
     }
 
@@ -611,14 +619,12 @@ impl<T: Client + 'static> BootEnvironmentObject<T> {
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> zbus::fdo::Result<()> {
         check_authorization(conn, &header, "ca.kamacite.BootEnvironments1.manage").await?;
-        {
-            let data = self.data.read().unwrap();
-            let label = Label::Snapshot(data.name.clone(), snapshot.to_string());
-            self.manager
-                .client
-                .destroy(&label, false, false, Some(&data.root))?;
+        self.with_current(|client, name, root| {
+            let label = Label::Snapshot(name.to_string(), snapshot.to_string());
+            client.destroy(&label, false, false, Some(root))?;
             tracing::info!(snapshot = label.to_string(), "Destroyed snapshot");
-        }
+            Ok(())
+        })?;
         self.refresh(conn).await
     }
 
@@ -641,21 +647,16 @@ impl<T: Client + 'static> BootEnvironmentObject<T> {
         } else {
             Some(PathBuf::from(mountpoint))
         };
-        {
-            let data = self.data.read().unwrap();
-            let result = self.manager.client.mount(
-                &data.name,
-                mountpoint.as_ref().map(|mp| mp.as_path()),
-                mode,
-                Some(&data.root),
-            )?;
+        self.with_current(|client, name, root| {
+            let result = client.mount(name, mountpoint.as_deref(), mode, Some(root))?;
             tracing::info!(
-                name = data.name,
+                name,
                 mountpoint = result.display().to_string(),
                 read_only,
                 "Mounted boot environment"
             );
-        }
+            Ok(())
+        })?;
         self.refresh(conn).await
     }
 
@@ -668,16 +669,13 @@ impl<T: Client + 'static> BootEnvironmentObject<T> {
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> zbus::fdo::Result<String> {
         check_authorization(conn, &header, "ca.kamacite.BootEnvironments1.manage").await?;
-        let mountpoint = {
-            let data = self.data.read().unwrap();
-            let mountpoint = self
-                .manager
-                .client
-                .unmount(&data.name, force, Some(&data.root))?
+        let mountpoint = self.with_current(|client, name, root| {
+            let mountpoint = client
+                .unmount(name, force, Some(root))?
                 .map(|p| p.display().to_string());
-            tracing::info!(name = data.name, mountpoint, "Unmounted boot environment");
-            mountpoint
-        };
+            tracing::info!(name, mountpoint, "Unmounted boot environment");
+            Ok(mountpoint)
+        })?;
         self.refresh(conn).await?;
         Ok(mountpoint.unwrap_or_default())
     }
@@ -690,13 +688,11 @@ impl<T: Client + 'static> BootEnvironmentObject<T> {
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> zbus::fdo::Result<()> {
         check_authorization(conn, &header, "ca.kamacite.BootEnvironments1.manage").await?;
-        {
-            let data = self.data.read().unwrap();
-            self.manager
-                .client
-                .rename(&data.name, new_name, Some(&data.root))?;
-            tracing::info!(name = data.name, new_name, "Renamed boot environment");
-        }
+        self.with_current(|client, name, root| {
+            client.rename(name, new_name, Some(root))?;
+            tracing::info!(name, new_name, "Renamed boot environment");
+            Ok(())
+        })?;
         self.refresh(conn).await
     }
 
@@ -709,32 +705,24 @@ impl<T: Client + 'static> BootEnvironmentObject<T> {
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> zbus::fdo::Result<()> {
         check_authorization(conn, &header, "ca.kamacite.BootEnvironments1.manage").await?;
-        {
-            let data = self.data.read().unwrap();
-            self.manager.client.rollback(
-                &data.name,
-                snapshot,
-                destroy_snapshots,
-                Some(&data.root),
-            )?;
+        self.with_current(|client, name, root| {
+            client.rollback(name, snapshot, destroy_snapshots, Some(root))?;
             tracing::info!(
-                name = data.name,
+                name,
                 snapshot,
                 destroy_snapshots,
                 "Rolled boot environment back to snapshot"
             );
-        }
+            Ok(())
+        })?;
         self.refresh(conn).await
     }
 
     /// Get snapshots for this boot environment.
     #[zbus(out_args("snapshots"))]
     fn get_snapshots(&self) -> zbus::fdo::Result<Vec<(String, Root, String, u64, i64)>> {
-        let data = self.data.read().unwrap();
-        let snapshots = self
-            .manager
-            .client
-            .get_snapshots(&data.name, Some(&data.root))?;
+        let snapshots =
+            self.with_current(|client, name, root| client.get_snapshots(name, Some(root)))?;
         Ok(snapshots
             .into_iter()
             .map(|snap| {
@@ -753,7 +741,7 @@ impl<T: Client + 'static> BootEnvironmentObject<T> {
 
     // /// Get host ID for this boot environment
     // fn get_hostid(&self) -> zbus::fdo::Result<u32> {
-    //     let hostid = self.manager.client.hostid(&self.data.read().unwrap().name)?;
+    //     let hostid = self.with_current(|client, name, root| client.hostid(name, Some(root)))?;
     //     Ok(hostid.unwrap_or(0))
     // }
 
@@ -767,25 +755,21 @@ impl<T: Client + 'static> BootEnvironmentObject<T> {
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> zbus::fdo::Result<String> {
         check_authorization(conn, &header, "ca.kamacite.BootEnvironments1.manage").await?;
-        let snapshot = {
-            let data = self.data.read().unwrap();
+        let snapshot = self.with_current(|client, name, root| {
             let label = if snapshot_name.is_empty() {
-                Label::Name(data.name.clone())
+                Label::Name(name.to_string())
             } else {
-                Label::Snapshot(data.name.clone(), snapshot_name.to_string())
+                Label::Snapshot(name.to_string(), snapshot_name.to_string())
             };
             let desc = if !description.is_empty() {
                 Some(description)
             } else {
                 None
             };
-            let snapshot = self
-                .manager
-                .client
-                .snapshot(Some(&label), desc, Some(&data.root))?;
+            let snapshot = client.snapshot(Some(&label), desc, Some(root))?;
             tracing::info!(snapshot, "Created snapshot");
-            snapshot
-        };
+            Ok(snapshot)
+        })?;
         self.refresh(conn).await?;
         Ok(snapshot)
     }
@@ -798,15 +782,11 @@ impl<T: Client + 'static> BootEnvironmentObject<T> {
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> zbus::fdo::Result<()> {
         check_authorization(conn, &header, "ca.kamacite.BootEnvironments1.manage").await?;
-        {
-            let data = self.data.read().unwrap();
-            self.manager.client.describe(
-                &Label::Name(data.name.clone()),
-                description,
-                Some(&data.root),
-            )?;
-            tracing::info!(name = data.name, description, "Set description");
-        }
+        self.with_current(|client, name, root| {
+            client.describe(&Label::Name(name.to_string()), description, Some(root))?;
+            tracing::info!(name, description, "Set description");
+            Ok(())
+        })?;
         self.refresh(conn).await
     }
 
@@ -823,14 +803,12 @@ impl<T: Client + 'static> BootEnvironmentObject<T> {
                 .await
                 .map_err(zbus::Error::from)?;
         }
-        {
-            let data = self.data.read().unwrap();
-            self.manager
-                .client
-                .auto_snapshot(&data.name, enabled, Some(&data.root))
-                .map_err(zbus::Error::from)?;
-            tracing::info!(name = data.name, enabled, "Set auto-snapshot");
-        }
+        self.with_current(|client, name, root| {
+            client.auto_snapshot(name, enabled, Some(root))?;
+            tracing::info!(name, enabled, "Set auto-snapshot");
+            Ok(())
+        })
+        .map_err(zbus::Error::from)?;
         self.data.write().unwrap().auto_snapshot = enabled;
 
         // Other properties may have changed, too. We can't wait for a refresh
@@ -848,7 +826,7 @@ impl<T: Client + 'static> BootEnvironmentObject<T> {
 
 /// Main beadm manager implementing ObjectManager
 pub struct BootEnvironmentManager<T> {
-    client: Arc<T>,
+    client: Arc<Mutex<T>>,
     guids: Arc<tokio::sync::Mutex<HashSet<u64>>>,
     active_root: Option<Root>,
 }
@@ -869,9 +847,14 @@ impl<T: Client> BootEnvironmentManager<T> {
         Self {
             // This is constant per reboot, so compute it from the outset.
             active_root: client.active_root().cloned(),
-            client: Arc::new(client),
+            client: Arc::new(Mutex::new(client)),
             guids: Default::default(),
         }
+    }
+
+    fn client(&self) -> MutexGuard<'_, T> {
+        // A panic in one operation shouldn't break all of the later ones.
+        self.client.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -884,7 +867,7 @@ impl<T: Client + 'static> BootEnvironmentManager<T> {
     ) -> zbus::fdo::Result<()> {
         let mut guids = self.guids.lock().await;
         let mut envs: HashMap<u64, BootEnvironment> = self
-            .client
+            .client()
             .get_boot_environments(None)?
             .into_iter()
             .map(|env| (env.guid, env))
@@ -943,7 +926,7 @@ impl<T: Client + 'static> BootEnvironmentManager<T> {
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> zbus::fdo::Result<()> {
         check_authorization(conn, &header, "ca.kamacite.BootEnvironments1.manage").await?;
-        self.client
+        self.client()
             .activate(name, temporary, root_from_arg(beroot)?.as_ref())?;
         tracing::info!(name, temporary, "Activated boot environment");
         self.refresh(conn.object_server()).await?;
@@ -958,7 +941,7 @@ impl<T: Client + 'static> BootEnvironmentManager<T> {
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> zbus::fdo::Result<()> {
         check_authorization(conn, &header, "ca.kamacite.BootEnvironments1.manage").await?;
-        self.client
+        self.client()
             .clear_boot_once(root_from_arg(beroot)?.as_ref())?;
         tracing::info!("Removed temporary boot environment activations");
         self.refresh(conn.object_server()).await?;
@@ -990,16 +973,18 @@ impl<T: Client + 'static> BootEnvironmentManager<T> {
         };
 
         let root = root_from_arg(beroot)?;
-        self.client
-            .create(name, desc, src.as_ref(), &properties, root.as_ref())?;
+        let guid = {
+            let client = self.client();
+            client.create(name, desc, src.as_ref(), &properties, root.as_ref())?;
 
-        // Get the newly created BE to find its GUID
-        let bes = self.client.get_boot_environments(root.as_ref())?;
-        let guid = bes
-            .into_iter()
-            .find(|be| be.name == name)
-            .map(|be| be.guid)
-            .ok_or_else(|| Error::not_found(name))?;
+            // Find the GUID before anything else can rename or destroy it.
+            client
+                .get_boot_environments(root.as_ref())?
+                .into_iter()
+                .find(|be| be.name == name)
+                .map(|be| be.guid)
+                .ok_or_else(|| Error::not_found(name))?
+        };
 
         tracing::info!(
             name,
@@ -1029,16 +1014,18 @@ impl<T: Client + 'static> BootEnvironmentManager<T> {
             Some(description)
         };
         let root = root_from_arg(beroot)?;
-        self.client
-            .create_empty(name, desc, None, &properties, root.as_ref())?;
+        let guid = {
+            let client = self.client();
+            client.create_empty(name, desc, None, &properties, root.as_ref())?;
 
-        // Get the newly created BE to find its GUID
-        let bes = self.client.get_boot_environments(root.as_ref())?;
-        let guid = bes
-            .into_iter()
-            .find(|be| be.name == name)
-            .map(|be| be.guid)
-            .ok_or_else(|| Error::not_found(name))?;
+            // Find the GUID before anything else can rename or destroy it.
+            client
+                .get_boot_environments(root.as_ref())?
+                .into_iter()
+                .find(|be| be.name == name)
+                .map(|be| be.guid)
+                .ok_or_else(|| Error::not_found(name))?
+        };
 
         tracing::info!(name, description = desc, "Created empty boot environment");
         self.refresh(conn.object_server()).await?;
@@ -1066,7 +1053,7 @@ impl<T: Client + 'static> BootEnvironmentManager<T> {
         } else {
             Some(description)
         };
-        let snapshot = self.client.snapshot(
+        let snapshot = self.client().snapshot(
             target_opt.as_ref(),
             desc_opt,
             root_from_arg(beroot)?.as_ref(),
@@ -1088,7 +1075,7 @@ impl<T: Client + 'static> BootEnvironmentManager<T> {
     ) -> zbus::fdo::Result<()> {
         check_authorization(conn, &header, "ca.kamacite.BootEnvironments1.manage").await?;
         let label = Label::Name(name.to_string());
-        self.client.destroy(
+        self.client().destroy(
             &label,
             force_unmount,
             snapshots,
@@ -1110,7 +1097,7 @@ impl<T: Client + 'static> BootEnvironmentManager<T> {
     ) -> zbus::fdo::Result<()> {
         check_authorization(conn, &header, "ca.kamacite.BootEnvironments1.manage").await?;
         let label = Label::Snapshot(name.to_string(), snapshot.to_string());
-        self.client
+        self.client()
             .destroy(&label, false, false, root_from_arg(beroot)?.as_ref())?;
         tracing::info!(snapshot = label.to_string(), "Destroyed snapshot");
         self.refresh(conn.object_server()).await?;
@@ -1139,7 +1126,7 @@ impl<T: Client + 'static> BootEnvironmentManager<T> {
         } else {
             Some(PathBuf::from(mountpoint))
         };
-        let result = self.client.mount(
+        let result = self.client().mount(
             name,
             mountpoint.as_ref().map(|mp| mp.as_path()),
             mode,
@@ -1167,7 +1154,7 @@ impl<T: Client + 'static> BootEnvironmentManager<T> {
     ) -> zbus::fdo::Result<String> {
         check_authorization(conn, &header, "ca.kamacite.BootEnvironments1.manage").await?;
         let mountpoint = self
-            .client
+            .client()
             .unmount(name, force, root_from_arg(beroot)?.as_ref())?
             .map(|p| p.display().to_string());
         tracing::info!(name, mountpoint, "Unmounted boot environment");
@@ -1185,7 +1172,7 @@ impl<T: Client + 'static> BootEnvironmentManager<T> {
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> zbus::fdo::Result<()> {
         check_authorization(conn, &header, "ca.kamacite.BootEnvironments1.manage").await?;
-        self.client
+        self.client()
             .rename(name, new_name, root_from_arg(beroot)?.as_ref())?;
         tracing::info!(name, new_name, "Renamed boot environment");
         self.refresh(conn.object_server()).await?;
@@ -1203,7 +1190,7 @@ impl<T: Client + 'static> BootEnvironmentManager<T> {
     ) -> zbus::fdo::Result<()> {
         check_authorization(conn, &header, "ca.kamacite.BootEnvironments1.manage").await?;
         let label = target.parse::<Label>()?;
-        self.client
+        self.client()
             .describe(&label, description, root_from_arg(beroot)?.as_ref())?;
         tracing::info!(target, description, "Set description");
         self.refresh(conn.object_server()).await?;
@@ -1220,7 +1207,7 @@ impl<T: Client + 'static> BootEnvironmentManager<T> {
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> zbus::fdo::Result<()> {
         check_authorization(conn, &header, "ca.kamacite.BootEnvironments1.manage").await?;
-        self.client
+        self.client()
             .auto_snapshot(name, enabled, root_from_arg(beroot)?.as_ref())?;
         tracing::info!(name, enabled, "Set auto-snapshot");
         self.refresh(conn.object_server()).await?;
@@ -1238,7 +1225,7 @@ impl<T: Client + 'static> BootEnvironmentManager<T> {
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> zbus::fdo::Result<()> {
         check_authorization(conn, &header, "ca.kamacite.BootEnvironments1.manage").await?;
-        self.client.rollback(
+        self.client().rollback(
             name,
             snapshot,
             destroy_snapshots,
@@ -1262,7 +1249,7 @@ impl<T: Client + 'static> BootEnvironmentManager<T> {
         beroot: &str,
     ) -> zbus::fdo::Result<Vec<(String, Root, String, u64, i64)>> {
         let snapshots = self
-            .client
+            .client()
             .get_snapshots(be_name, root_from_arg(beroot)?.as_ref())?;
         Ok(snapshots
             .into_iter()
@@ -1286,7 +1273,7 @@ impl<T: Client + 'static> BootEnvironmentManager<T> {
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> zbus::fdo::Result<()> {
         check_authorization(conn, &header, "ca.kamacite.BootEnvironments1.manage").await?;
-        self.client.init(pool)?;
+        self.client().init(pool)?;
         tracing::info!(pool, "Initialized boot environment dataset layout");
         Ok(())
     }
@@ -1463,9 +1450,10 @@ mod tests {
     /// Connect directly to a boot environment service, without a message bus.
     ///
     /// Returns the connections for the caller and the service.
-    async fn connect(client: Arc<EmulatorClient>) -> (zbus::Connection, zbus::Connection) {
+    async fn connect(client: Arc<Mutex<EmulatorClient>>) -> (zbus::Connection, zbus::Connection) {
+        let active_root = client.lock().unwrap().active_root().cloned();
         let manager = BootEnvironmentManager {
-            active_root: client.active_root().cloned(),
+            active_root,
             client,
             guids: Default::default(),
         };
@@ -1537,8 +1525,8 @@ mod tests {
     }
 
     /// Get the object paths expected for a client's boot environments.
-    fn expected_paths(client: &impl Client) -> HashSet<String> {
-        let bes = client.get_boot_environments(None).unwrap();
+    fn expected_paths(client: &Mutex<impl Client>) -> HashSet<String> {
+        let bes = client.lock().unwrap().get_boot_environments(None).unwrap();
         bes.iter()
             .map(|be| be_object_path(be.guid).to_string())
             .collect()
@@ -1546,7 +1534,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_concurrent_changes() {
-        let client = Arc::new(EmulatorClient::sampled());
+        let client = Arc::new(Mutex::new(EmulatorClient::sampled()));
         let (conn, _service) = connect(client.clone()).await;
         call_manager(&conn, "Refresh", &()).await.unwrap();
 
@@ -1572,7 +1560,7 @@ mod tests {
         }
 
         call_manager(&conn, "Refresh", &()).await.unwrap();
-        assert_eq!(object_paths(&conn).await, expected_paths(&*client));
+        assert_eq!(object_paths(&conn).await, expected_paths(&client));
     }
 
     #[test]
@@ -1589,13 +1577,17 @@ mod tests {
 
     #[tokio::test]
     async fn test_set_auto_snapshot_with_pending_changes() {
-        let client = Arc::new(EmulatorClient::sampled());
+        let client = Arc::new(Mutex::new(EmulatorClient::sampled()));
         let (conn, _service) = connect(client.clone()).await;
         call_manager(&conn, "Refresh", &()).await.unwrap();
 
         // Create a boot environment behind the daemon's back so that it
         // has an object to add.
-        client.create_empty("new", None, None, &[], None).unwrap();
+        client
+            .lock()
+            .unwrap()
+            .create_empty("new", None, None, &[], None)
+            .unwrap();
 
         let path = be_object_path(EmulatorClient::generate_guid("alt"));
         let interface = "org.freedesktop.DBus.Properties";
@@ -1614,12 +1606,112 @@ mod tests {
 
         // The other change should be picked up without another call.
         let refreshed = async {
-            while object_paths(&conn).await != expected_paths(&*client) {
+            while object_paths(&conn).await != expected_paths(&client) {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         };
         tokio::time::timeout(timeout, refreshed)
             .await
             .expect("objects should be refreshed");
+    }
+
+    #[tokio::test]
+    async fn test_object_methods_after_external_renames() {
+        let client = Arc::new(Mutex::new(EmulatorClient::sampled()));
+        let (conn, _service) = connect(client.clone()).await;
+        let no_props: Vec<String> = Vec::new();
+        call_manager(&conn, "CreateEmpty", &("other", "", &no_props, ""))
+            .await
+            .unwrap();
+        let find = |guid: u64| {
+            let bes = client.lock().unwrap().get_boot_environments(None).unwrap();
+            bes.into_iter().find(|be| be.guid == guid)
+        };
+
+        // Swap two names behind the daemon's back.
+        let swap = || {
+            let client = client.lock().unwrap();
+            client.rename("alt", "tmp", None).unwrap();
+            client.rename("other", "alt", None).unwrap();
+            client.rename("tmp", "other", None).unwrap();
+        };
+        let alt = EmulatorClient::generate_guid("alt");
+        let other = EmulatorClient::generate_guid("other");
+        let path = be_object_path(alt);
+
+        swap();
+        call(&conn, &path, BOOT_ENV_INTERFACE, "Describe", &("Changed",))
+            .await
+            .unwrap();
+        assert_eq!(find(alt).unwrap().description.unwrap(), "Changed");
+        assert_eq!(find(other).unwrap().description, None);
+
+        swap();
+        call(&conn, &path, BOOT_ENV_INTERFACE, "Destroy", &(false, false))
+            .await
+            .unwrap();
+        assert!(find(alt).is_none());
+        assert!(find(other).is_some());
+    }
+
+    #[tokio::test]
+    async fn test_object_methods_after_external_replacement() {
+        let client = Arc::new(Mutex::new(EmulatorClient::sampled()));
+        let (conn, _service) = connect(client.clone()).await;
+        call_manager(&conn, "Refresh", &()).await.unwrap();
+
+        // Destroy a boot environment and reuse its name behind the daemon's
+        // back.
+        {
+            let client = client.lock().unwrap();
+            let alt = Label::Name("alt".to_string());
+            client.destroy(&alt, false, false, None).unwrap();
+            client.create_empty("new", None, None, &[], None).unwrap();
+            client.rename("new", "alt", None).unwrap();
+        }
+
+        let path = be_object_path(EmulatorClient::generate_guid("alt"));
+        let result = call(&conn, &path, BOOT_ENV_INTERFACE, "Destroy", &(false, false)).await;
+        assert!(result.unwrap_err().to_string().contains("not found"));
+        let bes = client.lock().unwrap().get_boot_environments(None).unwrap();
+        assert!(bes.iter().any(|be| be.name == "alt"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_create_with_concurrent_renames() {
+        let client = Arc::new(Mutex::new(EmulatorClient::sampled()));
+        let (conn, _service) = connect(client.clone()).await;
+
+        let renames: Vec<_> = (0..4)
+            .map(|_| {
+                let conn = conn.clone();
+                tokio::spawn(async move {
+                    loop {
+                        // This fails whenever there is nothing to rename.
+                        let _ = call_manager(&conn, "Rename", &("new", "renamed", "")).await;
+                    }
+                })
+            })
+            .collect();
+        let no_props: Vec<String> = Vec::new();
+        for _ in 0..100 {
+            let args = ("new", "", &no_props, "");
+            let reply = call(
+                &conn,
+                BOOT_ENV_PATH,
+                MANAGER_INTERFACE,
+                "CreateEmpty",
+                &args,
+            )
+            .await
+            .unwrap();
+            let path: zvariant::OwnedObjectPath = reply.body().deserialize().unwrap();
+            call(&conn, &path, BOOT_ENV_INTERFACE, "Destroy", &(false, false))
+                .await
+                .unwrap();
+        }
+        for task in renames {
+            task.abort();
+        }
     }
 }
