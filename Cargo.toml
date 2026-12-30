@@ -17,7 +17,7 @@ tracing-subscriber = { version = "0.3.20", optional = true, features = ["env-fil
 anyhow = "1.0"
 zbus_polkit = { version = "5.0.0", default-features = false, optional = true }
 event-listener = "5.4.1"
-tokio = { version = "1.47.1", features = ["rt", "rt-multi-thread"], optional = true }
+tokio = { version = "1.47.1", features = ["rt", "rt-multi-thread", "sync"], optional = true }
 sd-notify = { version = "0.4.5", optional = true }
 getrandom = "0.3.3"
 
@@ -28,3 +28,5 @@ hooks = ["serde_json", "serde/derive"]
 
 [dev-dependencies]
 tempfile = "3.0"
+tokio = { version = "1.47.1", features = ["macros", "net", "time"] }
+zbus = { version = "5.0", features = ["bus-impl"] }

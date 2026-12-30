@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 
 use event_listener::Listener;
 use tracing;
@@ -831,7 +831,7 @@ impl<T: Client + 'static> BootEnvironmentObject<T> {
 #[derive(Clone)]
 pub struct BootEnvironmentManager<T> {
     client: Arc<T>,
-    guids: Arc<Mutex<HashSet<u64>>>,
+    guids: Arc<tokio::sync::Mutex<HashSet<u64>>>,
     active_root: Option<Root>,
 }
 
@@ -841,7 +841,7 @@ impl<T: Client> BootEnvironmentManager<T> {
             // This is constant per reboot, so compute it from the outset.
             active_root: client.active_root().cloned(),
             client: Arc::new(client),
-            guids: Arc::new(Mutex::new(HashSet::new())),
+            guids: Default::default(),
         }
     }
 }
@@ -853,13 +853,13 @@ impl<T: Client + 'static> BootEnvironmentManager<T> {
         &self,
         #[zbus(object_server)] object_server: &zbus::ObjectServer,
     ) -> zbus::fdo::Result<()> {
+        let mut guids = self.guids.lock().await;
         let mut envs: HashMap<u64, BootEnvironment> = self
             .client
             .get_boot_environments(None)?
             .into_iter()
             .map(|env| (env.guid, env))
             .collect();
-        let mut guids = self.guids.lock().unwrap().clone(); // Clone to get Send.
 
         // Sync current boot environments to the objects we already have.
         let mut to_remove = Vec::new();
@@ -882,10 +882,11 @@ impl<T: Client + 'static> BootEnvironmentManager<T> {
         // Remove objects for boot environments that no longer exist.
         for guid in to_remove.into_iter() {
             let path = be_object_path(guid);
+            // The object is gone even if this fails to notify others about it.
+            guids.remove(&guid);
             object_server
                 .remove::<BootEnvironmentObject<T>, _>(&path)
                 .await?;
-            guids.remove(&guid);
             tracing::debug!(path = path.to_string(), "Removed boot environment object");
         }
 
@@ -900,7 +901,6 @@ impl<T: Client + 'static> BootEnvironmentManager<T> {
             }
         }
 
-        *self.guids.lock().unwrap() = guids;
         Ok(())
     }
 
@@ -1429,6 +1429,119 @@ pub async fn serve<T: Client + 'static>(client: T, use_session_bus: bool) -> zbu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::be::EmulatorClient;
+
+    /// Connect directly to a boot environment service, without a message bus.
+    ///
+    /// Returns the connections for the caller and the service.
+    async fn connect(client: Arc<EmulatorClient>) -> (zbus::Connection, zbus::Connection) {
+        let manager = BootEnvironmentManager {
+            active_root: client.active_root().cloned(),
+            client,
+            guids: Default::default(),
+        };
+        let (ours, theirs) = tokio::net::UnixStream::pair().unwrap();
+        let service = zbus::connection::Builder::unix_stream(theirs)
+            .server(zbus::Guid::generate())
+            .unwrap()
+            .p2p()
+            .serve_at(BOOT_ENV_PATH, manager)
+            .unwrap()
+            .serve_at(BOOT_ENV_PATH, zbus::fdo::ObjectManager)
+            .unwrap()
+            .build();
+        let service = tokio::spawn(service);
+        let caller = zbus::connection::Builder::unix_stream(ours)
+            .p2p()
+            .serve_at("/org/freedesktop/DBus", RootBus)
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        caller.set_unique_name(":1.1").unwrap();
+        (caller, service.await.unwrap().unwrap())
+    }
+
+    /// A stand-in for the message bus that reports all callers as root.
+    struct RootBus;
+
+    #[interface(name = "org.freedesktop.DBus")]
+    impl RootBus {
+        fn get_connection_unix_user(&self, _bus_name: &str) -> u32 {
+            0
+        }
+    }
+
+    /// Call a method on the boot environment manager.
+    async fn call_manager<B>(conn: &zbus::Connection, method: &str, body: &B) -> zbus::Result<()>
+    where
+        B: serde::Serialize + zvariant::DynamicType,
+    {
+        conn.call_method(
+            None::<&str>,
+            BOOT_ENV_PATH,
+            Some(MANAGER_INTERFACE),
+            method,
+            body,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Get the paths of all boot environment objects.
+    async fn object_paths(conn: &zbus::Connection) -> HashSet<String> {
+        let reply = conn
+            .call_method(
+                None::<&str>,
+                BOOT_ENV_PATH,
+                Some("org.freedesktop.DBus.ObjectManager"),
+                "GetManagedObjects",
+                &(),
+            )
+            .await
+            .unwrap();
+        let objects: zbus::fdo::ManagedObjects = reply.body().deserialize().unwrap();
+        objects.keys().map(|path| path.to_string()).collect()
+    }
+
+    /// Get the object paths expected for a client's boot environments.
+    fn expected_paths(client: &impl Client) -> HashSet<String> {
+        let bes = client.get_boot_environments(None).unwrap();
+        bes.iter()
+            .map(|be| be_object_path(be.guid).to_string())
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_concurrent_changes() {
+        let client = Arc::new(EmulatorClient::sampled());
+        let (conn, _service) = connect(client.clone()).await;
+        call_manager(&conn, "Refresh", &()).await.unwrap();
+
+        let no_props: Vec<String> = Vec::new();
+        let tasks: Vec<_> = (0..8)
+            .map(|task| {
+                let (conn, no_props) = (conn.clone(), no_props.clone());
+                tokio::spawn(async move {
+                    for i in 0..20 {
+                        let name = format!("be-{task}-{i}");
+                        call_manager(&conn, "CreateEmpty", &(&name, "", &no_props, ""))
+                            .await
+                            .unwrap();
+                        call_manager(&conn, "Destroy", &(&name, false, false, ""))
+                            .await
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for task in tasks {
+            task.await.unwrap();
+        }
+
+        call_manager(&conn, "Refresh", &()).await.unwrap();
+        assert_eq!(object_paths(&conn).await, expected_paths(&*client));
+    }
 
     #[test]
     fn test_be_object_path() {
