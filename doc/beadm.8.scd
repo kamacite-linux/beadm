@@ -214,12 +214,12 @@ same installation) on a single system.
 
 # GLOBAL OPTIONS
 
-*-r*, *--beroot* _dataset_
+*-r* _dataset_
 	Set the boot environment root dataset. This is the parent dataset of all boot
 	environments. If not specified, *beadm* will attempt to auto-detect the root
 	from the currently active boot environment.
 
-*-v*, *--verbose*
+*-v*
 	Enable verbose output.
 
 *--client* _type_
