@@ -24,6 +24,8 @@
 
 * `beadm list` no longer shows outdated sizes when using the D-Bus service.
 
+* The APT hook now works when `beadm` is built without D-Bus support.
+
 # beadm v0.2.3
 
 * The APT hook now respects a `ca.kamacite:auto-snapshot=false` property. This

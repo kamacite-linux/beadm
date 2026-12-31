@@ -22,7 +22,7 @@ cargo_flags = [
 
 # Handle feature flags.
 if not get_option('dbus').allowed() or get_option('dbus').disabled()
-        cargo_flags += ['--no-default-features']
+        cargo_flags += ['--no-default-features', '--features', 'hooks']
 endif
 
 # Partially translate meson's buildtype to cargo flags.
