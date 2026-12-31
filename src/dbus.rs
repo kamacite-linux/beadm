@@ -273,7 +273,11 @@ impl Client for ClientProxy {
         for (_path, interfaces) in managed_objects {
             if let Some(be) = interfaces.get(BOOT_ENV_INTERFACE) {
                 if be.root == *root {
-                    boot_environments.push(be.clone());
+                    // Missing values are represented by empty strings over D-Bus.
+                    let mut be = be.clone();
+                    be.description = be.description.filter(|d| !d.is_empty());
+                    be.mountpoint = be.mountpoint.filter(|mp| !mp.as_os_str().is_empty());
+                    boot_environments.push(be);
                 }
             }
         }
@@ -1553,6 +1557,80 @@ mod tests {
 
         call_manager(&conn, "Refresh", &()).await.unwrap();
         assert_eq!(object_paths(&conn).await, expected_paths(&client));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_client_proxy() {
+        let client = Arc::new(Mutex::new(EmulatorClient::sampled()));
+        let (conn, _service) = connect(client.clone()).await;
+        let proxy = ClientProxy {
+            active_root: client.lock().unwrap().active_root().cloned(),
+            connection: conn.into(),
+        };
+        let list = |root: Option<&Root>| {
+            let client = client.lock().unwrap();
+            client.get_boot_environments(root).unwrap()
+        };
+        let find = |name: &str| list(None).into_iter().find(|be| be.name == name);
+        let alt = Label::Name("alt".to_string());
+        let backup = Label::Snapshot("alt".to_string(), "backup".to_string());
+
+        // The client makes blocking calls, which async code can't do directly.
+        tokio::task::block_in_place(|| {
+            proxy
+                .create("new", Some("A clone"), Some(&alt), &[], None)
+                .unwrap();
+            assert_eq!(find("new").unwrap().description.unwrap(), "A clone");
+            proxy
+                .create_empty("empty", Some("Empty"), None, &[], None)
+                .unwrap();
+            assert_eq!(find("empty").unwrap().description.unwrap(), "Empty");
+
+            proxy.activate("alt", true, None).unwrap();
+            assert!(find("alt").unwrap().boot_once);
+            proxy.clear_boot_once(None).unwrap();
+            assert!(!find("alt").unwrap().boot_once);
+
+            proxy.describe(&alt, "Changed", None).unwrap();
+            assert_eq!(find("alt").unwrap().description.unwrap(), "Changed");
+            proxy.auto_snapshot("alt", false, None).unwrap();
+            assert!(!find("alt").unwrap().auto_snapshot);
+
+            let mountpoint = Path::new("/mnt/test");
+            let mounted = proxy.mount("alt", Some(mountpoint), MountMode::ReadOnly, None);
+            assert_eq!(mounted.unwrap(), mountpoint);
+            let unmounted = proxy.unmount("alt", false, None).unwrap();
+            assert_eq!(unmounted.as_deref(), Some(mountpoint));
+
+            let snapshot = proxy.snapshot(Some(&backup), None, None).unwrap();
+            assert_eq!(snapshot, "alt@backup");
+            assert_eq!(proxy.get_snapshots("alt", None).unwrap().len(), 1);
+            proxy.destroy(&backup, false, false, None).unwrap();
+
+            proxy.rename("new", "renamed", None).unwrap();
+            assert!(find("renamed").is_some());
+            let renamed = Label::Name("renamed".to_string());
+            proxy.destroy(&renamed, false, false, None).unwrap();
+            assert!(find("renamed").is_none());
+
+            proxy.init("zfake").unwrap();
+
+            let root = Root::from_str("zfake/OTHER").unwrap();
+            let source = Label::Name("source".to_string());
+            proxy
+                .create_empty("source", None, None, &[], Some(&root))
+                .unwrap();
+            proxy
+                .create("clone", None, Some(&source), &[], Some(&root))
+                .unwrap();
+            assert_eq!(list(Some(&root)).len(), 2);
+
+            let mut listed = proxy.get_boot_environments(None).unwrap();
+            let mut expected = list(None);
+            listed.sort_by_key(|be| be.guid);
+            expected.sort_by_key(|be| be.guid);
+            assert_eq!(listed, expected);
+        });
     }
 
     #[test]

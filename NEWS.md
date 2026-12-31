@@ -34,6 +34,9 @@
 * Renaming the default boot environment no longer makes a temporary activation
   permanent.
 
+* `beadm list` now correctly shows "-" for missing descriptions and mountpoints
+  when using the D-Bus client.
+
 # beadm v0.2.3
 
 * The APT hook now respects a `ca.kamacite:auto-snapshot=false` property. This
