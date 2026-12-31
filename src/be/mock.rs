@@ -24,6 +24,8 @@ use super::{
 pub struct EmulatorClient {
     active_root: Root,
     bes: RwLock<Vec<BootEnvironment>>,
+    /// All GUIDs used so far, including by destroyed boot environments.
+    guids: RwLock<Vec<u64>>,
     properties: Arc<RwLock<HashMap<String, HashMap<String, String>>>>,
 }
 
@@ -31,6 +33,7 @@ impl EmulatorClient {
     pub fn new(bes: Vec<BootEnvironment>) -> Self {
         Self {
             active_root: Root::from_str("zfake/ROOT").unwrap(),
+            guids: RwLock::new(bes.iter().map(|be| be.guid).collect()),
             bes: RwLock::new(bes),
             properties: Arc::new(RwLock::new(HashMap::new())),
         }
@@ -45,11 +48,7 @@ impl EmulatorClient {
 
     #[cfg(test)]
     pub fn empty() -> Self {
-        Self {
-            active_root: Root::from_str("zfake/ROOT").unwrap(),
-            bes: RwLock::new(vec![]),
-            properties: Arc::new(RwLock::new(HashMap::new())),
-        }
+        Self::new(vec![])
     }
 
     pub fn sampled() -> Self {
@@ -59,6 +58,61 @@ impl EmulatorClient {
     /// Get the effective root to use for an operation.
     fn effective_root<'a>(&'a self, root: Option<&'a Root>) -> &'a Root {
         root.unwrap_or(&self.active_root)
+    }
+
+    /// Add a new boot environment, provided its name isn't already in use.
+    fn add(
+        &self,
+        bes: &mut Vec<BootEnvironment>,
+        be_name: &str,
+        root: &Root,
+        description: Option<&str>,
+        properties: &[String],
+        space: u64,
+    ) -> Result<(), Error> {
+        if find(bes, be_name, root).is_ok() {
+            return Err(Error::conflict(be_name));
+        }
+
+        // Parse and store properties, protecting critical properties
+        let mut props_map = HashMap::new();
+        for prop_string in properties {
+            let (name, value) = super::parse_property(prop_string)?;
+
+            // Protect critical properties that are essential for boot environments
+            if name == "canmount" || name == "mountpoint" {
+                return Err(Error::invalid_prop(name, value));
+            }
+
+            props_map.insert(name.to_string(), value.to_string());
+        }
+        if !props_map.is_empty() {
+            let key = Self::property_key(root, be_name);
+            self.properties.write().unwrap().insert(key, props_map);
+        }
+
+        // GUIDs are never reused, even when names are.
+        let mut guid = Self::generate_guid(be_name);
+        let mut guids = self.guids.write().unwrap();
+        while guids.contains(&guid) {
+            guid = guid.wrapping_add(1);
+        }
+        guids.push(guid);
+
+        bes.push(BootEnvironment {
+            name: be_name.to_string(),
+            root: root.clone(),
+            guid,
+            description: description.map(|s| s.to_string()),
+            auto_snapshot: true,
+            mountpoint: None,
+            active: false,
+            next_boot: false,
+            boot_once: false,
+            space,
+            created: Utc::now().timestamp(),
+        });
+        Ok(())
     }
 
     /// Build the key used to track properties for a boot environment.
@@ -79,6 +133,35 @@ impl EmulatorClient {
     }
 }
 
+/// Find a boot environment by name within a root.
+fn find<'a>(
+    bes: &'a [BootEnvironment],
+    be_name: &str,
+    root: &Root,
+) -> Result<&'a BootEnvironment, Error> {
+    bes.iter()
+        .find(|be| be.name == be_name && be.root == *root)
+        .ok_or_else(|| Error::not_found(be_name))
+}
+
+/// Find a boot environment by name within a root, in order to modify it.
+fn find_mut<'a>(
+    bes: &'a mut [BootEnvironment],
+    be_name: &str,
+    root: &Root,
+) -> Result<&'a mut BootEnvironment, Error> {
+    bes.iter_mut()
+        .find(|be| be.name == be_name && be.root == *root)
+        .ok_or_else(|| Error::not_found(be_name))
+}
+
+/// Find the active boot environment, which may be in any root.
+fn find_active(bes: &[BootEnvironment]) -> Result<&BootEnvironment, Error> {
+    bes.iter()
+        .find(|be| be.active)
+        .ok_or(Error::NoActiveBootEnvironment)
+}
+
 impl Client for EmulatorClient {
     fn create(
         &self,
@@ -93,7 +176,8 @@ impl Client for EmulatorClient {
 
         let mut bes = self.bes.write().unwrap();
 
-        let source_space = match source {
+        // Clones inherit the space of their source.
+        let space = match source {
             Some(Label::Snapshot(name, snapshot)) => {
                 // Case #1: beadm create -e EXISTING@SNAPSHOT NAME, which
                 // creates the clone from an existing snapshot of a boot
@@ -102,14 +186,9 @@ impl Client for EmulatorClient {
                 validate_component(name, true)?;
                 validate_component(snapshot, false)?;
 
-                // Check if the source boot environment exists with matching root
-                let source_be = bes
-                    .iter()
-                    .find(|be| be.name == *name && be.root == *root)
-                    .ok_or_else(|| Error::not_found(&format!("{}@{}", name, snapshot)))?;
-
-                // Clone from snapshot - inherit space from source BE
-                source_be.space
+                find(&bes, name, root)
+                    .map_err(|_| Error::not_found(&format!("{}@{}", name, snapshot)))?
+                    .space
             }
             Some(Label::Name(name)) => {
                 // Case #2: beadm create -e EXISTING NAME, which creates the
@@ -117,70 +196,16 @@ impl Client for EmulatorClient {
                 // Validate that src is a valid component (not a path)
                 validate_component(name, true)?;
 
-                // Find the source boot environment to clone with matching root
-                let source_be = bes
-                    .iter()
-                    .find(|be| be.name == *name && be.root == *root)
-                    .ok_or_else(|| Error::not_found(name))?;
-
-                // Clone from existing BE - inherit space
-                source_be.space
+                find(&bes, name, root)?.space
             }
             None => {
                 // Case #3: beadm create NAME, which creates the clone from a
                 // snapshot of the active boot environment.
-                let active_be = bes
-                    .iter()
-                    .find(|be| be.active && be.root == *root)
-                    .ok_or_else(|| Error::NoActiveBootEnvironment)?;
-
-                // Clone from active BE - inherit space
-                active_be.space
+                find_active(&bes)?.space
             }
         };
 
-        // Check for conflicts after determining the source is valid (only within the same root)
-        if bes.iter().any(|be| be.name == be_name && be.root == *root) {
-            return Err(Error::conflict(be_name));
-        }
-
-        // Parse and store properties, protecting critical properties
-        let mut props_map = HashMap::new();
-        for prop_string in properties {
-            let (name, value) = super::parse_property(prop_string)?;
-
-            // Protect critical properties that are essential for boot environments
-            if name == "canmount" || name == "mountpoint" {
-                return Err(Error::invalid_prop(name, value));
-            }
-
-            props_map.insert(name.to_string(), value.to_string());
-        }
-
-        // Replace any stale properties left over from a prior BE with this name.
-        let key = Self::property_key(root, be_name);
-        let mut props = self.properties.write().unwrap();
-        if props_map.is_empty() {
-            props.remove(&key);
-        } else {
-            props.insert(key, props_map);
-        }
-        drop(props);
-
-        bes.push(BootEnvironment {
-            name: be_name.to_string(),
-            root: root.clone(),
-            guid: Self::generate_guid(be_name),
-            description: description.map(|s| s.to_string()),
-            auto_snapshot: true,
-            mountpoint: None,
-            active: false,
-            next_boot: false,
-            boot_once: false,
-            space: source_space, // Inherit space from source
-            created: Utc::now().timestamp(),
-        });
-        Ok(())
+        self.add(&mut bes, be_name, root, description, properties, space)
     }
 
     fn create_empty(
@@ -192,51 +217,11 @@ impl Client for EmulatorClient {
         root: Option<&Root>,
     ) -> Result<(), Error> {
         let root = self.effective_root(root);
+        validate_be_name(be_name, root.as_str())?;
         let mut bes = self.bes.write().unwrap();
 
-        // Check for conflicts (only within the same root).
-        if bes.iter().any(|be| be.name == be_name && be.root == *root) {
-            return Err(Error::conflict(be_name));
-        }
-
-        // Parse and store properties, protecting critical properties
-        let mut props_map = HashMap::new();
-        for prop_string in properties {
-            let (name, value) = super::parse_property(prop_string)?;
-
-            // Protect critical properties that are essential for boot environments
-            if name == "canmount" || name == "mountpoint" {
-                return Err(Error::invalid_prop(name, value));
-            }
-
-            props_map.insert(name.to_string(), value.to_string());
-        }
-
-        // Replace any stale properties left over from a prior BE with this name.
-        let key = Self::property_key(root, be_name);
-        let mut props = self.properties.write().unwrap();
-        if props_map.is_empty() {
-            props.remove(&key);
-        } else {
-            props.insert(key, props_map);
-        }
-        drop(props);
-
-        // Create new empty boot environment
-        bes.push(BootEnvironment {
-            name: be_name.to_string(),
-            root: root.clone(),
-            guid: Self::generate_guid(be_name),
-            description: description.map(|s| s.to_string()),
-            auto_snapshot: true,
-            mountpoint: None,
-            active: false,
-            next_boot: false,
-            boot_once: false,
-            space: 8192, // ZFS datasets consume 8K to start.
-            created: Utc::now().timestamp(),
-        });
-        Ok(())
+        // ZFS datasets consume 8K to start.
+        self.add(&mut bes, be_name, root, description, properties, 8192)
     }
 
     fn destroy(
@@ -254,17 +239,7 @@ impl Client for EmulatorClient {
                 // First, check if the BE exists and validate constraints
                 {
                     let bes = self.bes.read().unwrap();
-                    let be = match bes
-                        .iter()
-                        .find(|be| be.name == *be_name && be.root == *root)
-                    {
-                        Some(be) => be,
-                        None => {
-                            return Err(Error::NotFound {
-                                name: be_name.to_string(),
-                            });
-                        }
-                    };
+                    let be = find(&bes, be_name, root)?;
 
                     if be.active {
                         return Err(Error::CannotDestroyActive {
@@ -298,10 +273,7 @@ impl Client for EmulatorClient {
             }
             Label::Snapshot(be_name, _snapshot_name) => {
                 // Destroy a snapshot - for mock implementation, we just validate the BE exists with matching root
-                let bes = self.bes.read().unwrap();
-                if !bes.iter().any(|be| be.name == *be_name && be.root == *root) {
-                    return Err(Error::not_found(be_name));
-                }
+                find(&self.bes.read().unwrap(), be_name, root)?;
 
                 // For mock implementation, snapshots are generated on-the-fly
                 // so we can't actually destroy them, but we can pretend to succeed
@@ -320,15 +292,7 @@ impl Client for EmulatorClient {
         let root = self.effective_root(root);
         let mut bes = self.bes.write().unwrap();
 
-        // Find the boot environment with matching root
-        let be = match bes.iter().find(|be| be.name == be_name && be.root == *root) {
-            Some(be) => be,
-            None => {
-                return Err(Error::NotFound {
-                    name: be_name.to_string(),
-                });
-            }
-        };
+        let be = find(&bes, be_name, root)?;
 
         // Check if it's already mounted
         if let Some(ref existing) = be.mountpoint {
@@ -360,8 +324,7 @@ impl Client for EmulatorClient {
             generate_temp_mountpoint()
         };
 
-        let be = bes.iter_mut().find(|be| be.name == be_name).unwrap();
-        be.mountpoint = Some(mountpoint.clone());
+        find_mut(&mut bes, be_name, root)?.mountpoint = Some(mountpoint.clone());
         Ok(mountpoint)
     }
 
@@ -401,15 +364,7 @@ impl Client for EmulatorClient {
         let root = self.effective_root(root);
         let bes = self.bes.read().unwrap();
 
-        // Find the boot environment with matching root
-        let be = match bes.iter().find(|be| be.name == be_name && be.root == *root) {
-            Some(be) => be,
-            None => {
-                return Err(Error::NotFound {
-                    name: be_name.to_string(),
-                });
-            }
-        };
+        let be = find(&bes, be_name, root)?;
 
         // Check if the BE is mounted
         if be.mountpoint.is_none() {
@@ -433,28 +388,11 @@ impl Client for EmulatorClient {
         validate_be_name(new_name, root.as_str())?;
         let mut bes = self.bes.write().unwrap();
 
-        // Check if source BE exists with matching root
-        let be_index = match bes
-            .iter()
-            .position(|be| be.name == be_name && be.root == *root)
-        {
-            Some(index) => index,
-            None => {
-                return Err(Error::NotFound {
-                    name: be_name.to_string(),
-                });
-            }
-        };
-
-        // Check if new name already exists (only within the same root)
-        if bes.iter().any(|be| be.name == new_name && be.root == *root) {
-            return Err(Error::Conflict {
-                name: new_name.to_string(),
-            });
+        find(&bes, be_name, root)?;
+        if find(&bes, new_name, root).is_ok() {
+            return Err(Error::conflict(new_name));
         }
-
-        // Perform the rename
-        bes[be_index].name = new_name.to_string();
+        find_mut(&mut bes, be_name, root)?.name = new_name.to_string();
 
         // Move any tracked properties to the new name (within the same root).
         let old_key = Self::property_key(root, be_name);
@@ -471,18 +409,7 @@ impl Client for EmulatorClient {
         let root = self.effective_root(root);
         let mut bes = self.bes.write().unwrap();
 
-        // Find the target boot environment with matching root
-        let target_index = match bes
-            .iter()
-            .position(|be| be.name == be_name && be.root == *root)
-        {
-            Some(index) => index,
-            None => {
-                return Err(Error::NotFound {
-                    name: be_name.to_string(),
-                });
-            }
-        };
+        find(&bes, be_name, root)?;
 
         if temporary {
             // Set temporary activation (boot_once only)
@@ -491,7 +418,7 @@ impl Client for EmulatorClient {
                 be.boot_once = false;
                 be.next_boot = false;
             }
-            bes[target_index].boot_once = true;
+            find_mut(&mut bes, be_name, root)?.boot_once = true;
         } else {
             // Permanent activation - this would normally require a reboot
             // For simulation purposes, we'll set it as the next boot environment
@@ -500,7 +427,7 @@ impl Client for EmulatorClient {
                 be.next_boot = false;
                 be.boot_once = false;
             }
-            bes[target_index].next_boot = true;
+            find_mut(&mut bes, be_name, root)?.next_boot = true;
         }
 
         Ok(())
@@ -537,17 +464,7 @@ impl Client for EmulatorClient {
         root: Option<&Root>,
     ) -> Result<(), Error> {
         let root = self.effective_root(root);
-        if !self
-            .bes
-            .read()
-            .unwrap()
-            .iter()
-            .any(|be| be.name == be_name && be.root == *root)
-        {
-            return Err(Error::NotFound {
-                name: be_name.to_string(),
-            });
-        }
+        find(&self.bes.read().unwrap(), be_name, root)?;
         unimplemented!("Mocking does not yet track snapshots");
     }
 
@@ -565,17 +482,7 @@ impl Client for EmulatorClient {
 
     fn get_snapshots(&self, be_name: &str, root: Option<&Root>) -> Result<Vec<Snapshot>, Error> {
         let root = self.effective_root(root);
-        if !self
-            .bes
-            .read()
-            .unwrap()
-            .iter()
-            .any(|be| be.name == be_name && be.root == *root)
-        {
-            return Err(Error::NotFound {
-                name: be_name.to_string(),
-            });
-        }
+        find(&self.bes.read().unwrap(), be_name, root)?;
         Ok(sample_snapshots(be_name))
     }
 
@@ -594,23 +501,14 @@ impl Client for EmulatorClient {
             None => {
                 // Form: beadm snapshot (snapshot active BE with auto-generated name)
                 let bes = self.bes.read().unwrap();
-                let active_be = bes
-                    .iter()
-                    .find(|be| be.active && be.root == *root)
-                    .ok_or_else(|| Error::NoActiveBootEnvironment)?;
+                let active_be = find_active(&bes)?;
                 (active_be.name.clone(), generate_snapshot_name())
             }
         };
 
-        // Ensure the boot environment exists with matching root
-        if !self
-            .bes
-            .read()
-            .unwrap()
-            .iter()
-            .any(|be| be.name == name && be.root == *root)
-        {
-            return Err(Error::not_found(&name));
+        // Ensure the boot environment exists.
+        if source.is_some() {
+            find(&self.bes.read().unwrap(), &name, root)?;
         }
 
         // In a real implementation, we would add the snapshot to storage with the
@@ -643,28 +541,13 @@ impl Client for EmulatorClient {
                 // For mock implementation, we can't actually modify snapshots
                 // since they're generated on-the-fly, but we validate at least
                 // that the boot environment exists with matching root and then pretend to succeed.
-                if !self
-                    .bes
-                    .read()
-                    .unwrap()
-                    .iter()
-                    .any(|be| be.name == *name && be.root == *root)
-                {
-                    return Err(Error::not_found(name));
-                }
+                find(&self.bes.read().unwrap(), name, root)?;
                 Ok(())
             }
             Label::Name(name) => {
                 let mut bes = self.bes.write().unwrap();
-                if let Some(be) = bes
-                    .iter_mut()
-                    .find(|be| be.name == *name && be.root == *root)
-                {
-                    be.description = Some(description.to_string());
-                    Ok(())
-                } else {
-                    Err(Error::not_found(name))
-                }
+                find_mut(&mut bes, name, root)?.description = Some(description.to_string());
+                Ok(())
             }
         }
     }
@@ -672,15 +555,8 @@ impl Client for EmulatorClient {
     fn auto_snapshot(&self, name: &str, enabled: bool, root: Option<&Root>) -> Result<(), Error> {
         let root = self.effective_root(root);
         let mut bes = self.bes.write().unwrap();
-        if let Some(be) = bes
-            .iter_mut()
-            .find(|be| be.name == name && be.root == *root)
-        {
-            be.auto_snapshot = enabled;
-            Ok(())
-        } else {
-            Err(Error::not_found(name))
-        }
+        find_mut(&mut bes, name, root)?.auto_snapshot = enabled;
+        Ok(())
     }
 
     fn active_root(&self) -> Option<&Root> {
@@ -1446,6 +1322,11 @@ mod tests {
                 .create("invalid@name", None, None, &[], None)
                 .is_err()
         );
+        assert!(
+            client
+                .create_empty("invalid name", None, None, &[], None)
+                .is_err()
+        );
         assert!(client.rename("default", "-invalid", None).is_err());
         assert!(client.rename("default", "invalid name", None).is_err());
         assert!(client.rename("default", "invalid@name", None).is_err());
@@ -1996,376 +1877,53 @@ mod tests {
         assert!(matches!(result, Err(Error::NotFound { name }) if name == "nonexistent"));
     }
 
-    // Tests for root parameter functionality
-
     #[test]
-    fn test_root_parameter_get_boot_environments_with_matching_root() {
+    fn test_operations_only_affect_their_root() {
         let client = EmulatorClient::sampled();
-        let root = Root::from_str("zfake/ROOT").unwrap();
+        let before = client.get_boot_environments(None).unwrap();
+        let root = Root::from_str("zfake/OTHER").unwrap();
+        let root = Some(&root);
+        let alt = Label::Name("alt".to_string());
 
-        // Get boot environments with matching root
-        let bes = client.get_boot_environments(Some(&root)).unwrap();
-        assert_eq!(bes.len(), 2);
-        assert!(bes.iter().all(|be| be.root == root));
-    }
-
-    #[test]
-    fn test_root_parameter_get_boot_environments_with_mismatched_root() {
-        let client = EmulatorClient::sampled();
-        let other_root = Root::from_str("zother/ROOT").unwrap();
-
-        // Get boot environments with non-matching root - should return empty
-        let bes = client.get_boot_environments(Some(&other_root)).unwrap();
-        assert_eq!(bes.len(), 0);
-    }
-
-    #[test]
-    fn test_root_parameter_create_with_matching_root() {
-        let client = EmulatorClient::sampled();
-        let root = Root::from_str("zfake/ROOT").unwrap();
-
-        // Create with matching root should work
-        let result = client.create("test-be", Some("Test"), None, &[], Some(&root));
-        assert!(result.is_ok());
-
-        let bes = client.get_boot_environments(Some(&root)).unwrap();
-        let test_be = bes.iter().find(|be| be.name == "test-be").unwrap();
-        assert_eq!(test_be.root, root);
-    }
-
-    #[test]
-    fn test_root_parameter_create_with_different_root() {
-        let client = EmulatorClient::sampled();
-        let other_root = Root::from_str("zother/ROOT").unwrap();
-
-        // Create with different root but no active BE in that root should fail
-        let result = client.create("test-be", Some("Test"), None, &[], Some(&other_root));
-        assert!(matches!(result, Err(Error::NoActiveBootEnvironment)));
-
-        // Use create_empty to create a BE in the other root
-        let result = client.create_empty("test-be", Some("Test"), None, &[], Some(&other_root));
-        assert!(result.is_ok());
-
-        // Should be in the other root
-        let bes = client.get_boot_environments(Some(&other_root)).unwrap();
-        assert_eq!(bes.len(), 1);
-        assert_eq!(bes[0].name, "test-be");
-        assert_eq!(bes[0].root, other_root);
-
-        // Should not be in the default root
-        let default_root = Root::from_str("zfake/ROOT").unwrap();
-        let bes = client.get_boot_environments(Some(&default_root)).unwrap();
-        assert!(!bes.iter().any(|be| be.name == "test-be"));
-    }
-
-    #[test]
-    fn test_root_parameter_destroy_with_matching_root() {
-        let client = EmulatorClient::sampled();
-        let root = Root::from_str("zfake/ROOT").unwrap();
-
-        // Destroy with matching root should work
-        let result = client.destroy(&Label::Name("alt".to_string()), false, false, Some(&root));
-        assert!(result.is_ok());
-
-        let bes = client.get_boot_environments(Some(&root)).unwrap();
-        assert!(!bes.iter().any(|be| be.name == "alt"));
-    }
-
-    #[test]
-    fn test_root_parameter_destroy_with_mismatched_root() {
-        let client = EmulatorClient::sampled();
-        let other_root = Root::from_str("zother/ROOT").unwrap();
-
-        // Destroy with non-matching root should fail
-        let result = client.destroy(
-            &Label::Name("alt".to_string()),
-            false,
-            false,
-            Some(&other_root),
-        );
-        assert!(matches!(result, Err(Error::NotFound { name }) if name == "alt"));
-
-        // Verify alt still exists in default root
-        let default_root = Root::from_str("zfake/ROOT").unwrap();
-        let bes = client.get_boot_environments(Some(&default_root)).unwrap();
-        assert!(bes.iter().any(|be| be.name == "alt"));
-    }
-
-    #[test]
-    fn test_root_parameter_mount_with_matching_root() {
-        let client = EmulatorClient::sampled();
-        let root = Root::from_str("zfake/ROOT").unwrap();
-
-        // Mount with matching root should work
-        let result = client.mount("alt", None, MountMode::ReadWrite, Some(&root));
-        assert!(result.is_ok());
-
-        let bes = client.get_boot_environments(Some(&root)).unwrap();
-        let alt_be = bes.iter().find(|be| be.name == "alt").unwrap();
-        assert!(alt_be.mountpoint.is_some());
-    }
-
-    #[test]
-    fn test_root_parameter_mount_with_mismatched_root() {
-        let client = EmulatorClient::sampled();
-        let other_root = Root::from_str("zother/ROOT").unwrap();
-
-        // Mount with non-matching root should fail
-        let result = client.mount("alt", None, MountMode::ReadWrite, Some(&other_root));
-        assert!(matches!(result, Err(Error::NotFound { name }) if name == "alt"));
-    }
-
-    #[test]
-    fn test_root_parameter_activate_with_matching_root() {
-        let client = EmulatorClient::sampled();
-        let root = Root::from_str("zfake/ROOT").unwrap();
-
-        // Activate with matching root should work
-        let result = client.activate("alt", false, Some(&root));
-        assert!(result.is_ok());
-
-        let bes = client.get_boot_environments(Some(&root)).unwrap();
-        let alt_be = bes.iter().find(|be| be.name == "alt").unwrap();
-        assert!(alt_be.next_boot);
-    }
-
-    #[test]
-    fn test_root_parameter_activate_with_mismatched_root() {
-        let client = EmulatorClient::sampled();
-        let other_root = Root::from_str("zother/ROOT").unwrap();
-
-        // Activate with non-matching root should fail
-        let result = client.activate("alt", false, Some(&other_root));
-        assert!(matches!(result, Err(Error::NotFound { name }) if name == "alt"));
-    }
-
-    #[test]
-    fn test_root_parameter_multiple_roots_same_client() {
-        let client = EmulatorClient::empty();
-        let root1 = Root::from_str("zpool1/ROOT").unwrap();
-        let root2 = Root::from_str("zpool2/ROOT").unwrap();
-
-        // Create BEs in different roots with the same name (using create_empty since no active BEs)
-        client
-            .create_empty("same-name", Some("In root1"), None, &[], Some(&root1))
-            .unwrap();
-        client
-            .create_empty("same-name", Some("In root2"), None, &[], Some(&root2))
-            .unwrap();
-
-        // Each root should see only its own BE
-        let bes1 = client.get_boot_environments(Some(&root1)).unwrap();
-        assert_eq!(bes1.len(), 1);
-        assert_eq!(bes1[0].description, Some("In root1".to_string()));
-
-        let bes2 = client.get_boot_environments(Some(&root2)).unwrap();
-        assert_eq!(bes2.len(), 1);
-        assert_eq!(bes2[0].description, Some("In root2".to_string()));
-
-        // Destroying in one root should not affect the other
-        client
-            .destroy(
-                &Label::Name("same-name".to_string()),
-                false,
-                false,
-                Some(&root1),
-            )
-            .unwrap();
-
-        let bes1 = client.get_boot_environments(Some(&root1)).unwrap();
-        assert_eq!(bes1.len(), 0);
-
-        let bes2 = client.get_boot_environments(Some(&root2)).unwrap();
-        assert_eq!(bes2.len(), 1);
-    }
-
-    #[test]
-    fn test_root_parameter_create_from_source_in_same_root() {
-        let client = EmulatorClient::sampled();
-        let root = Root::from_str("zfake/ROOT").unwrap();
-
-        // Create from source in the same root should work
-        let result = client.create(
-            "clone-of-default",
-            None,
-            Some(&Label::from_str("default").unwrap()),
-            &[],
-            Some(&root),
-        );
-        assert!(result.is_ok());
-
-        let bes = client.get_boot_environments(Some(&root)).unwrap();
-        assert!(bes.iter().any(|be| be.name == "clone-of-default"));
-    }
-
-    #[test]
-    fn test_root_parameter_create_from_source_in_different_root() {
-        let client = EmulatorClient::sampled();
-        let other_root = Root::from_str("zother/ROOT").unwrap();
-
-        // Create from source in a different root should fail (source not found)
-        let result = client.create(
-            "clone-of-default",
-            None,
-            Some(&Label::from_str("default").unwrap()),
-            &[],
-            Some(&other_root),
-        );
+        // Boot environments in other roots can't be found.
+        assert!(client.get_boot_environments(root).unwrap().is_empty());
+        let result = client.create("clone", None, Some(&alt), &[], root);
         assert!(matches!(result, Err(Error::NotFound { .. })));
-    }
-
-    #[test]
-    fn test_root_parameter_rename_within_same_root() {
-        let client = EmulatorClient::sampled();
-        let root = Root::from_str("zfake/ROOT").unwrap();
-
-        // Rename within the same root should work
-        let result = client.rename("alt", "alt-renamed", Some(&root));
-        assert!(result.is_ok());
-
-        let bes = client.get_boot_environments(Some(&root)).unwrap();
-        assert!(bes.iter().any(|be| be.name == "alt-renamed"));
-        assert!(!bes.iter().any(|be| be.name == "alt"));
-    }
-
-    #[test]
-    fn test_root_parameter_rename_conflict_only_in_same_root() {
-        let client = EmulatorClient::empty();
-        let root1 = Root::from_str("zpool1/ROOT").unwrap();
-        let root2 = Root::from_str("zpool2/ROOT").unwrap();
-
-        // Create "target" in root1 and "source" in root2 (using create_empty since no active BEs)
-        client
-            .create_empty("target", None, None, &[], Some(&root1))
-            .unwrap();
-        client
-            .create_empty("source", None, None, &[], Some(&root2))
-            .unwrap();
-
-        // Rename source to target in root2 should work (no conflict across roots)
-        let result = client.rename("source", "target", Some(&root2));
-        assert!(result.is_ok());
-
-        // Both roots should now have a BE named "target"
-        let bes1 = client.get_boot_environments(Some(&root1)).unwrap();
-        assert_eq!(bes1.len(), 1);
-        assert_eq!(bes1[0].name, "target");
-
-        let bes2 = client.get_boot_environments(Some(&root2)).unwrap();
-        assert_eq!(bes2.len(), 1);
-        assert_eq!(bes2[0].name, "target");
-    }
-
-    #[test]
-    fn test_root_parameter_activate_only_affects_same_root() {
-        let client = EmulatorClient::empty();
-        let root1 = Root::from_str("zpool1/ROOT").unwrap();
-        let root2 = Root::from_str("zpool2/ROOT").unwrap();
-
-        // Create BEs in different roots (using create_empty since no active BEs)
-        client
-            .create_empty("be1", None, None, &[], Some(&root1))
-            .unwrap();
-        client
-            .create_empty("be2", None, None, &[], Some(&root1))
-            .unwrap();
-        client
-            .create_empty("be3", None, None, &[], Some(&root2))
-            .unwrap();
-
-        // Activate be1 in root1
-        client.activate("be1", false, Some(&root1)).unwrap();
-
-        // Check that only be1 is activated in root1
-        let bes1 = client.get_boot_environments(Some(&root1)).unwrap();
-        assert!(bes1.iter().find(|be| be.name == "be1").unwrap().next_boot);
-        assert!(!bes1.iter().find(|be| be.name == "be2").unwrap().next_boot);
-
-        // Check that be3 in root2 is not affected
-        let bes2 = client.get_boot_environments(Some(&root2)).unwrap();
-        assert!(!bes2.iter().find(|be| be.name == "be3").unwrap().next_boot);
-    }
-
-    #[test]
-    fn test_root_parameter_get_snapshots_with_matching_root() {
-        let client = EmulatorClient::sampled();
-        let root = Root::from_str("zfake/ROOT").unwrap();
-
-        // Get snapshots with matching root should work
-        let result = client.get_snapshots("default", Some(&root));
-        assert!(result.is_ok());
-        assert!(result.unwrap().len() > 0);
-    }
-
-    #[test]
-    fn test_root_parameter_get_snapshots_with_mismatched_root() {
-        let client = EmulatorClient::sampled();
-        let other_root = Root::from_str("zother/ROOT").unwrap();
-
-        // Get snapshots with non-matching root should fail
-        let result = client.get_snapshots("default", Some(&other_root));
-        assert!(matches!(result, Err(Error::NotFound { name }) if name == "default"));
-    }
-
-    #[test]
-    fn test_root_parameter_snapshot_with_matching_root() {
-        let client = EmulatorClient::sampled();
-        let root = Root::from_str("zfake/ROOT").unwrap();
-
-        // Snapshot with matching root should work
-        let result = client.snapshot(
-            Some(&Label::from_str("default").unwrap()),
-            Some("Test snapshot"),
-            Some(&root),
-        );
-        assert!(result.is_ok());
-        assert!(result.unwrap().starts_with("default@"));
-    }
-
-    #[test]
-    fn test_root_parameter_snapshot_with_mismatched_root() {
-        let client = EmulatorClient::sampled();
-        let other_root = Root::from_str("zother/ROOT").unwrap();
-
-        // Snapshot with non-matching root should fail
-        let result = client.snapshot(
-            Some(&Label::from_str("default").unwrap()),
-            Some("Test snapshot"),
-            Some(&other_root),
-        );
+        let result = client.destroy(&alt, false, false, root);
         assert!(matches!(result, Err(Error::NotFound { .. })));
+
+        // The same names can be used in both.
+        client.create("default", None, None, &[], root).unwrap();
+        client.create_empty("alt", None, None, &[], root).unwrap();
+        client
+            .create("clone", None, Some(&alt), &[], root)
+            .unwrap();
+        client.describe(&alt, "Changed", root).unwrap();
+        client.auto_snapshot("alt", false, root).unwrap();
+        client.activate("alt", true, root).unwrap();
+        client.clear_boot_once(root).unwrap();
+        client.activate("alt", false, root).unwrap();
+        client
+            .mount("alt", None, MountMode::ReadWrite, root)
+            .unwrap();
+        assert_eq!(client.get_boot_environments(None).unwrap(), before);
+
+        assert!(client.unmount("alt", false, root).unwrap().is_some());
+        client.destroy(&alt, false, false, root).unwrap();
+        client.rename("clone", "alt", root).unwrap();
+        assert_eq!(client.get_boot_environments(None).unwrap(), before);
+        assert_eq!(client.get_boot_environments(root).unwrap().len(), 2);
     }
 
     #[test]
-    fn test_root_parameter_describe_with_matching_root() {
+    fn test_guids_are_unique() {
         let client = EmulatorClient::sampled();
-        let root = Root::from_str("zfake/ROOT").unwrap();
-
-        // Describe with matching root should work
-        let result = client.describe(
-            &Label::from_str("alt").unwrap(),
-            "Updated description",
-            Some(&root),
-        );
-        assert!(result.is_ok());
-
-        let bes = client.get_boot_environments(Some(&root)).unwrap();
-        let alt_be = bes.iter().find(|be| be.name == "alt").unwrap();
-        assert_eq!(alt_be.description, Some("Updated description".to_string()));
-    }
-
-    #[test]
-    fn test_root_parameter_describe_with_mismatched_root() {
-        let client = EmulatorClient::sampled();
-        let other_root = Root::from_str("zother/ROOT").unwrap();
-
-        // Describe with non-matching root should fail
-        let result = client.describe(
-            &Label::from_str("alt").unwrap(),
-            "Updated description",
-            Some(&other_root),
-        );
-        assert!(matches!(result, Err(Error::NotFound { name }) if name == "alt"));
+        client.rename("alt", "renamed", None).unwrap();
+        client.create_empty("alt", None, None, &[], None).unwrap();
+        let bes = client.get_boot_environments(None).unwrap();
+        let renamed = find(&bes, "renamed", &bes[0].root).unwrap();
+        let alt = find(&bes, "alt", &bes[0].root).unwrap();
+        assert_ne!(renamed.guid, alt.guid);
     }
 
     #[test]
