@@ -81,15 +81,7 @@ impl Client for LibZfsClient {
             clone_props.add_string(DESCRIPTION_PROP, desc)?;
         }
 
-        // Add user-specified properties, protecting critical properties
-        for prop_string in properties {
-            let (name, value) = super::parse_property(prop_string)?;
-
-            // Protect critical properties that are essential for boot environments
-            if name == "canmount" || name == "mountpoint" {
-                return Err(Error::invalid_prop(name, value));
-            }
-
+        for (name, value) in super::parse_be_properties(properties)? {
             clone_props.add_string(name, value)?;
         }
 
@@ -181,15 +173,7 @@ impl Client for LibZfsClient {
             props.add_string(DESCRIPTION_PROP, desc)?;
         }
 
-        // Add user-specified properties, protecting critical properties
-        for prop_string in properties {
-            let (name, value) = super::parse_property(prop_string)?;
-
-            // Protect critical properties that are essential for boot environments
-            if name == "canmount" || name == "mountpoint" {
-                return Err(Error::invalid_prop(name, value));
-            }
-
+        for (name, value) in super::parse_be_properties(properties)? {
             props.add_string(name, value)?;
         }
 

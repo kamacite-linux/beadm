@@ -74,18 +74,10 @@ impl EmulatorClient {
             return Err(Error::conflict(be_name));
         }
 
-        // Parse and store properties, protecting critical properties
-        let mut props_map = HashMap::new();
-        for prop_string in properties {
-            let (name, value) = super::parse_property(prop_string)?;
-
-            // Protect critical properties that are essential for boot environments
-            if name == "canmount" || name == "mountpoint" {
-                return Err(Error::invalid_prop(name, value));
-            }
-
-            props_map.insert(name.to_string(), value.to_string());
-        }
+        let props_map: HashMap<String, String> = super::parse_be_properties(properties)?
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
         if !props_map.is_empty() {
             let key = Self::property_key(root, be_name);
             self.properties.write().unwrap().insert(key, props_map);
@@ -1988,74 +1980,6 @@ mod tests {
             props.get("org.example:tag"),
             Some(&"production".to_string())
         );
-    }
-
-    #[test]
-    fn test_create_with_protected_property_canmount() {
-        let client = EmulatorClient::sampled();
-
-        // Attempt to create BE with protected canmount property
-        let result = client.create(
-            "test-be",
-            None,
-            None,
-            &["canmount=on".to_string()],
-            None,
-        );
-
-        // Should fail with InvalidProp error
-        assert!(matches!(result, Err(Error::InvalidProp { .. })));
-    }
-
-    #[test]
-    fn test_create_with_protected_property_mountpoint() {
-        let client = EmulatorClient::sampled();
-
-        // Attempt to create BE with protected mountpoint property
-        let result = client.create(
-            "test-be",
-            None,
-            None,
-            &["mountpoint=/mnt/alt".to_string()],
-            None,
-        );
-
-        // Should fail with InvalidProp error
-        assert!(matches!(result, Err(Error::InvalidProp { .. })));
-    }
-
-    #[test]
-    fn test_create_empty_with_protected_property() {
-        let client = EmulatorClient::empty();
-
-        // Attempt to create empty BE with protected property
-        let result = client.create_empty(
-            "test-be",
-            None,
-            None,
-            &["canmount=noauto".to_string()],
-            None,
-        );
-
-        // Should fail with InvalidProp error
-        assert!(matches!(result, Err(Error::InvalidProp { .. })));
-    }
-
-    #[test]
-    fn test_create_with_invalid_property_format() {
-        let client = EmulatorClient::sampled();
-
-        // Attempt to create BE with malformed property
-        let result = client.create(
-            "test-be",
-            None,
-            None,
-            &["invalid-format".to_string()],
-            None,
-        );
-
-        // Should fail with InvalidProp error
-        assert!(matches!(result, Err(Error::InvalidProp { .. })));
     }
 
     #[test]

@@ -498,7 +498,7 @@ pub(crate) fn is_temp_mountpoint(path: &PathBuf) -> bool {
 
 /// Parse a "property=value" string into a (property, value) tuple.
 ///
-/// Validates format only; property validation is done by clients.
+/// Validates format only.
 pub fn parse_property(prop_string: &str) -> Result<(&str, &str), Error> {
     let parts: Vec<&str> = prop_string.splitn(2, '=').collect();
 
@@ -517,6 +517,19 @@ pub fn parse_property(prop_string: &str) -> Result<(&str, &str), Error> {
     }
 
     Ok((name, value))
+}
+
+/// Parse the "property=value" strings used to create a boot environment.
+///
+/// Properties that boot environments rely on can't be overridden.
+pub(crate) fn parse_be_properties(properties: &[String]) -> Result<Vec<(&str, &str)>, Error> {
+    properties
+        .iter()
+        .map(|prop_string| match parse_property(prop_string)? {
+            (name @ ("canmount" | "mountpoint"), value) => Err(Error::invalid_prop(name, value)),
+            property => Ok(property),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -601,5 +614,18 @@ mod tests {
 
         // Empty string
         assert!(parse_property("").is_err());
+    }
+
+    #[test]
+    fn test_parse_be_properties() {
+        let parse = |props: &[&str]| {
+            let props: Vec<String> = props.iter().map(|prop| prop.to_string()).collect();
+            parse_be_properties(&props).map(|parsed| parsed.len())
+        };
+        assert_eq!(parse(&[]).unwrap(), 0);
+        assert_eq!(parse(&["compression=lz4", "quota=10G"]).unwrap(), 2);
+        assert!(parse(&["compression=lz4", "invalid"]).is_err());
+        assert!(parse(&["compression=lz4", "canmount=on"]).is_err());
+        assert!(parse(&["mountpoint=/mnt"]).is_err());
     }
 }
