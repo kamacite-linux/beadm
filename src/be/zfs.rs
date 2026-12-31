@@ -146,7 +146,7 @@ impl Client for LibZfsClient {
         //
         // TODO: Investigate 'beadm' for whether we need to handle recursion.
         // In 'bectl' it is manually specified.
-        snapshot
+        let result = snapshot
             .clone(&lzh, &be_path, Some(&clone_props))
             .map_err(|err| {
                 // Special casing for EZFS_EEXIST.
@@ -158,7 +158,13 @@ impl Client for LibZfsClient {
                     return Error::conflict(be_name);
                 }
                 err
-            })
+            });
+
+        // Clean up the snapshot if we created it and it ended up unused.
+        if result.is_err() && !matches!(source, Some(Label::Snapshot(..))) {
+            let _ = snapshot.destroy(&lzh);
+        }
+        result
     }
 
     fn create_empty(
