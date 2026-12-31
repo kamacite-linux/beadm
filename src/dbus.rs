@@ -1702,8 +1702,10 @@ mod tests {
                 .await
                 .unwrap();
         }
+        // Wait for these to stop while the connection is still open.
         for task in renames {
             task.abort();
+            let _ = task.await;
         }
     }
 
