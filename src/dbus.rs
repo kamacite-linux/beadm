@@ -788,11 +788,13 @@ impl<T: Client + 'static> BootEnvironmentObject<T> {
         #[zbus(header)] header: Option<zbus::message::Header<'_>>,
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> zbus::Result<()> {
-        if let Some(ref header) = header {
-            check_authorization(conn, header, "ca.kamacite.BootEnvironments1.manage")
-                .await
-                .map_err(zbus::Error::from)?;
-        }
+        let Some(header) = header else {
+            tracing::error!("Denying authorization due to missing message header");
+            return Err(zbus::fdo::Error::AccessDenied("Access denied".to_string()).into());
+        };
+        check_authorization(conn, &header, "ca.kamacite.BootEnvironments1.manage")
+            .await
+            .map_err(zbus::Error::from)?;
         self.with_current(|client, name, root| {
             client.auto_snapshot(name, enabled, Some(root))?;
             tracing::info!(name, enabled, "Set auto-snapshot");
@@ -1724,5 +1726,23 @@ mod tests {
         let object = iface.get().await;
         object.sync(current, iface.signal_emitter()).await.unwrap();
         assert_eq!(object.space(), expected);
+    }
+
+    #[tokio::test]
+    async fn test_set_auto_snapshot_without_header() {
+        let client = Arc::new(Mutex::new(EmulatorClient::sampled()));
+        let (conn, service) = connect(client.clone()).await;
+        call_manager(&conn, "Refresh", &()).await.unwrap();
+
+        let path = be_object_path(EmulatorClient::generate_guid("alt"));
+        let iface = service
+            .object_server()
+            .interface::<_, BootEnvironmentObject<EmulatorClient>>(&path)
+            .await
+            .unwrap();
+        let object = iface.get().await;
+        let result = object.set_auto_snapshot(false, None, &service).await;
+        assert!(result.unwrap_err().to_string().contains("Access denied"));
+        assert!(object.auto_snapshot());
     }
 }
