@@ -406,7 +406,7 @@ impl<T: Client + 'static> BootEnvironmentObject<T> {
         current: BootEnvironment,
         signal_emitter: &SignalEmitter<'_>,
     ) -> zbus::fdo::Result<()> {
-        // Check if any fields have actually changed.
+        // Check which signals we need to emit.
         struct Changed {
             name: bool,
             root: bool,
@@ -430,17 +430,7 @@ impl<T: Client + 'static> BootEnvironmentObject<T> {
             })
             .expect("Failed to acquire read lock");
 
-        if !(changed.name
-            || changed.root
-            || changed.description
-            || changed.auto_snapshot
-            || changed.mountpoint
-            || changed.next_boot
-            || changed.boot_once)
-        {
-            return Ok(());
-        }
-
+        // Always update the data, since not all properties emit signals.
         {
             *self.data.write().expect("Failed to acquire write lock") = current;
         } // Write lock dropped.
@@ -1713,5 +1703,26 @@ mod tests {
         for task in renames {
             task.abort();
         }
+    }
+
+    #[tokio::test]
+    async fn test_space_is_updated() {
+        let client = Arc::new(Mutex::new(EmulatorClient::sampled()));
+        let (conn, service) = connect(client.clone()).await;
+        call_manager(&conn, "Refresh", &()).await.unwrap();
+
+        let bes = client.lock().unwrap().get_boot_environments(None).unwrap();
+        let mut current = bes.into_iter().find(|be| be.name == "alt").unwrap();
+        current.space += 1024;
+        let expected = current.space;
+        let path = be_object_path(current.guid);
+        let iface = service
+            .object_server()
+            .interface::<_, BootEnvironmentObject<EmulatorClient>>(&path)
+            .await
+            .unwrap();
+        let object = iface.get().await;
+        object.sync(current, iface.signal_emitter()).await.unwrap();
+        assert_eq!(object.space(), expected);
     }
 }

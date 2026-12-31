@@ -22,6 +22,8 @@
 * `beadm rollback` now accepts a `name@snapshot` target, matching the form used
   by the `beadm snapshot`, `beadm destroy`, and `beadm describe` subcommands.
 
+* `beadm list` no longer shows outdated sizes when using the D-Bus service.
+
 # beadm v0.2.3
 
 * The APT hook now respects a `ca.kamacite:auto-snapshot=false` property. This
