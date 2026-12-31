@@ -21,6 +21,7 @@ use super::{
 const DESCRIPTION_PROP: &str = "ca.kamacite:description";
 const AUTO_SNAPSHOT_PROP: &str = "ca.kamacite:auto-snapshot";
 const PREVIOUS_BOOTFS_PROP: &str = "ca.kamacite:previous-bootfs";
+const PREVIOUS_BOOTFS_ID_PROP: &str = "ca.kamacite:previous-bootfs-id";
 
 /// A ZFS boot environment client backed by libzfs.
 pub struct LibZfsClient {
@@ -238,7 +239,7 @@ impl Client for LibZfsClient {
                         });
                     }
                 }
-                if let Some(bootfs) = zpool.get_previous_bootfs() {
+                if let Some(bootfs) = zpool.get_previous_bootfs(&lzh)? {
                     if path == bootfs {
                         return Err(Error::CannotDestroyActive {
                             name: name.to_string(),
@@ -406,6 +407,8 @@ impl Client for LibZfsClient {
         let new_path = root.append(new_name)?;
         let lzh = LibHandle::get();
         let dataset = Dataset::boot_environment(&lzh, be_name, &be_path)?;
+        let zpool = Zpool::open(&lzh, &root.pool())?;
+        let previous_bootfs = zpool.get_previous_bootfs(&lzh)?;
         dataset
             .rename(
                 &lzh,
@@ -422,7 +425,13 @@ impl Client for LibZfsClient {
                     return Error::conflict(new_name);
                 }
                 err
-            })
+            })?;
+
+        // Unlike `bootfs`, this isn't updated by ZFS.
+        if previous_bootfs.is_some_and(|fs| fs == be_path) {
+            zpool.set_previous_bootfs(&lzh, &new_path)?;
+        }
+        Ok(())
     }
 
     fn activate(&self, be_name: &str, temporary: bool, root: Option<&Root>) -> Result<(), Error> {
@@ -437,7 +446,7 @@ impl Client for LibZfsClient {
             // value. That way we don't end up in an inconsistent state if
             // either operation fails.
             zpool.clear_previous_bootfs(&lzh)?;
-        } else if zpool.get_previous_bootfs().is_none() {
+        } else if zpool.get_previous_bootfs(&lzh)?.is_none() {
             // For temporary activation, copy the current `bootfs` into the
             // `previous-bootfs` property before write the new `bootfs` value,
             // but *only* if there isn't a value already.
@@ -507,7 +516,7 @@ impl Client for LibZfsClient {
         let rootfs = get_rootfs()?;
         let zpool = Zpool::open(&lzh, &root.pool())?;
         let bootfs = zpool.get_bootfs();
-        let previous_bootfs = zpool.get_previous_bootfs();
+        let previous_bootfs = zpool.get_previous_bootfs(&lzh)?;
         let mut bes = Vec::new();
         root_dataset.iter_filesystems(&lzh, |dataset| {
             let path = match dataset.get_name() {
@@ -618,7 +627,7 @@ impl Client for LibZfsClient {
         let zpool = Zpool::open(&lzh, &root.pool())?;
 
         // Get the previous bootfs value
-        let previous_bootfs = match zpool.get_previous_bootfs() {
+        let previous_bootfs = match zpool.get_previous_bootfs(&lzh)? {
             Some(value) => value,
             None => return Ok(()), // Nothing to clear.
         };
@@ -1492,20 +1501,69 @@ impl Zpool {
 
     /// Set the bootfs property (which dataset boots by default).
     pub fn set_bootfs(&self, lzh: &LibHandle, dataset: &DatasetName) -> Result<(), Error> {
-        let prop = CString::new("bootfs").unwrap();
-        let result =
-            unsafe { ffi::zpool_set_prop(self.handle.as_ptr(), prop.as_ptr(), dataset.as_ptr()) };
-        if result != 0 {
-            Err(lzh.libzfs_error().into())
-        } else {
-            Ok(())
-        }
+        self.set_property(lzh, "bootfs", &dataset.to_string())
     }
 
-    /// Get the "previous bootfs" property (used for temporary activation).
-    pub fn get_previous_bootfs(&self) -> Option<DatasetName> {
-        let prop = CString::new(PREVIOUS_BOOTFS_PROP).unwrap();
+    /// Get the "previous bootfs" (used for temporary activation).
+    ///
+    /// This will find it even if it has been renamed outside of beadm, provided
+    /// it still has the same parent.
+    pub fn get_previous_bootfs(&self, lzh: &LibHandle) -> Result<Option<DatasetName>, Error> {
+        let Some(name) = self
+            .get_user_property(PREVIOUS_BOOTFS_PROP)
+            .and_then(|name| DatasetName::new(&name).ok())
+        else {
+            return Ok(None);
+        };
+
+        // Older versions of beadm only save the name, so ignore the GUID if it
+        // was saved for a different one.
+        let guid = self
+            .get_user_property(PREVIOUS_BOOTFS_ID_PROP)
+            .and_then(|value| {
+                let (guid, saved_name) = value.split_once(' ')?;
+                guid.parse::<u64>()
+                    .ok()
+                    .filter(|_| saved_name == name.to_string())
+            });
+        let Some(guid) = guid else {
+            return Ok(Some(name));
+        };
+
+        let mut renamed = None;
+        let parent = name.parent().map(|path| Dataset::filesystem(lzh, &path));
+        if let Some(Ok(parent)) = parent {
+            parent.iter_filesystems(lzh, |dataset| {
+                if dataset.get_guid() == guid {
+                    renamed = dataset.get_name();
+                }
+                Ok(())
+            })?;
+        }
+        Ok(Some(renamed.unwrap_or(name)))
+    }
+
+    /// Set the "previous bootfs" (used for temporary activation).
+    pub fn set_previous_bootfs(&self, lzh: &LibHandle, dataset: &DatasetName) -> Result<(), Error> {
+        let guid = Dataset::filesystem(lzh, dataset)?.get_guid();
+        self.set_property(
+            lzh,
+            PREVIOUS_BOOTFS_ID_PROP,
+            &format!("{} {}", guid, dataset.to_string()),
+        )?;
+        self.set_property(lzh, PREVIOUS_BOOTFS_PROP, &dataset.to_string())
+    }
+
+    /// Clear the "previous bootfs" (used for temporary activation).
+    pub fn clear_previous_bootfs(&self, lzh: &LibHandle) -> Result<(), Error> {
+        self.set_property(lzh, PREVIOUS_BOOTFS_PROP, "")?;
+        self.set_property(lzh, PREVIOUS_BOOTFS_ID_PROP, "")
+    }
+
+    /// Get a user property, if it is set.
+    fn get_user_property(&self, prop: &str) -> Option<String> {
         const PROP_BUF_SIZE: usize = 1024;
+        let prop = CString::new(prop).unwrap();
         let mut buf = vec![0u8; PROP_BUF_SIZE];
         let result = unsafe {
             ffi::zpool_get_userprop(
@@ -1516,43 +1574,19 @@ impl Zpool {
                 ptr::null_mut(), // Don't need source info
             )
         };
-        if result == 0 {
-            if let Some(null_pos) = buf.iter().position(|&x| x == 0) {
-                buf.truncate(null_pos);
-            }
-            if let Ok(value) = String::from_utf8(buf) {
-                if !value.is_empty() && value != "-" {
-                    DatasetName::new(&value).ok()
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    }
-
-    /// Set the "previous bootfs" property (used for temporary activation).
-    pub fn set_previous_bootfs(&self, lzh: &LibHandle, dataset: &DatasetName) -> Result<(), Error> {
-        let prop = CString::new(PREVIOUS_BOOTFS_PROP).unwrap();
-        let result =
-            unsafe { ffi::zpool_set_prop(self.handle.as_ptr(), prop.as_ptr(), dataset.as_ptr()) };
         if result != 0 {
-            Err(lzh.libzfs_error().into())
-        } else {
-            Ok(())
+            return None;
         }
+        let value = CStr::from_bytes_until_nul(&buf).ok()?.to_str().ok()?;
+        (!value.is_empty() && value != "-").then(|| value.to_string())
     }
 
-    /// Clear the "previous bootfs" property (used for temporary activation).
-    pub fn clear_previous_bootfs(&self, lzh: &LibHandle) -> Result<(), Error> {
-        let prop = CString::new(PREVIOUS_BOOTFS_PROP).unwrap();
-        let empty_value = CString::new("").unwrap();
-        let result = unsafe {
-            ffi::zpool_set_prop(self.handle.as_ptr(), prop.as_ptr(), empty_value.as_ptr())
-        };
+    /// Set a zpool property.
+    fn set_property(&self, lzh: &LibHandle, prop: &str, value: &str) -> Result<(), Error> {
+        let prop = CString::new(prop).unwrap();
+        let value = CString::new(value).unwrap();
+        let result =
+            unsafe { ffi::zpool_set_prop(self.handle.as_ptr(), prop.as_ptr(), value.as_ptr()) };
         if result != 0 {
             Err(lzh.libzfs_error().into())
         } else {

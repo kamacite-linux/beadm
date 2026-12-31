@@ -31,6 +31,9 @@
 
 * `beadm create` no longer leaves a snapshot behind when it fails.
 
+* Renaming the default boot environment no longer makes a temporary activation
+  permanent.
+
 # beadm v0.2.3
 
 * The APT hook now respects a `ca.kamacite:auto-snapshot=false` property. This
