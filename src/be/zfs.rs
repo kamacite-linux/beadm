@@ -249,13 +249,10 @@ impl Client for LibZfsClient {
 
                 // Check for anything else that would prevent us from destroying
                 // the boot environment before making any changes.
-                dataset.iter_children(&lzh, |child| {
-                    if !child.get_raw_name().contains('@') {
-                        return Err(Error::HasChildren {
-                            name: name.to_string(),
-                        });
-                    }
-                    Ok(())
+                dataset.iter_filesystems(&lzh, |_| {
+                    Err(Error::HasChildren {
+                        name: name.to_string(),
+                    })
                 })?;
                 let mut snapshots = Vec::new();
                 dataset.iter_snapshots(&lzh, |snapshot| {
@@ -506,7 +503,7 @@ impl Client for LibZfsClient {
         let bootfs = zpool.get_bootfs();
         let previous_bootfs = zpool.get_previous_bootfs();
         let mut bes = Vec::new();
-        root_dataset.iter_children(&lzh, |dataset| {
+        root_dataset.iter_filesystems(&lzh, |dataset| {
             let path = match dataset.get_name() {
                 Some(name) => name,
                 None => return Ok(()), // Skip this iteration
@@ -1020,13 +1017,13 @@ impl Dataset {
     }
 
     /// Iterate over child datasets.
-    pub fn iter_children<F>(&self, lzh: &LibHandle, callback: F) -> Result<(), Error>
+    pub fn iter_filesystems<F>(&self, lzh: &LibHandle, callback: F) -> Result<(), Error>
     where
         F: FnMut(&Dataset) -> Result<(), Error>,
     {
         let mut data = IterData::from(callback);
         let result = unsafe {
-            ffi::zfs_iter_children(self.handle.as_ptr(), iter_callback::<F>, data.as_mut_ptr())
+            ffi::zfs_iter_filesystems(self.handle.as_ptr(), iter_callback::<F>, data.as_mut_ptr())
         };
 
         // Check if the callback set an error.
@@ -2409,7 +2406,7 @@ mod ffi {
         pub fn zfs_promote(zhp: *mut ZfsHandle) -> c_int;
 
         // Iterator functions
-        pub fn zfs_iter_children(
+        pub fn zfs_iter_filesystems(
             zhp: *mut ZfsHandle,
             func: extern "C" fn(*mut ZfsHandle, *mut c_void) -> c_int,
             data: *mut c_void,
