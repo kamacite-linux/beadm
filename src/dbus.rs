@@ -1443,10 +1443,20 @@ mod tests {
     use super::*;
     use crate::be::EmulatorClient;
 
-    /// Connect directly to a boot environment service, without a message bus.
+    /// Connect directly to a boot environment service as root, without a
+    /// message bus.
     ///
     /// Returns the connections for the caller and the service.
     async fn connect(client: Arc<Mutex<EmulatorClient>>) -> (zbus::Connection, zbus::Connection) {
+        connect_as(0, client).await
+    }
+
+    /// Connect directly to a boot environment service as a given user. Polkit
+    /// is not available, so only root is authorized to make changes.
+    async fn connect_as(
+        uid: u32,
+        client: Arc<Mutex<EmulatorClient>>,
+    ) -> (zbus::Connection, zbus::Connection) {
         let active_root = client.lock().unwrap().active_root().cloned();
         let manager = BootEnvironmentManager {
             active_root,
@@ -1466,7 +1476,7 @@ mod tests {
         let service = tokio::spawn(service);
         let caller = zbus::connection::Builder::unix_stream(ours)
             .p2p()
-            .serve_at("/org/freedesktop/DBus", RootBus)
+            .serve_at("/org/freedesktop/DBus", FakeBus { uid })
             .unwrap()
             .build()
             .await
@@ -1475,13 +1485,15 @@ mod tests {
         (caller, service.await.unwrap().unwrap())
     }
 
-    /// A stand-in for the message bus that reports all callers as root.
-    struct RootBus;
+    /// A stand-in for the message bus where all callers are the same user.
+    struct FakeBus {
+        uid: u32,
+    }
 
     #[interface(name = "org.freedesktop.DBus")]
-    impl RootBus {
+    impl FakeBus {
         fn get_connection_unix_user(&self, _bus_name: &str) -> u32 {
-            0
+            self.uid
         }
     }
 
@@ -1633,15 +1645,172 @@ mod tests {
         });
     }
 
+    /// Get the names of all methods on an interface.
+    async fn method_names(conn: &zbus::Connection, path: &str, interface: &str) -> HashSet<String> {
+        let introspectable = "org.freedesktop.DBus.Introspectable";
+        let reply = call(conn, path, introspectable, "Introspect", &())
+            .await
+            .unwrap();
+        let xml: String = reply.body().deserialize().unwrap();
+        let (_, xml) = xml
+            .split_once(&format!("<interface name=\"{interface}\">"))
+            .unwrap();
+        let (xml, _) = xml.split_once("</interface>").unwrap();
+        xml.split("<method name=\"")
+            .skip(1)
+            .map(|method| method.split('"').next().unwrap().to_string())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn test_changes_require_authorization() {
+        let client = Arc::new(Mutex::new(EmulatorClient::sampled()));
+        let (conn, _service) = connect_as(1000, client.clone()).await;
+        call_manager(&conn, "Refresh", &()).await.unwrap();
+        let before = client.lock().unwrap().get_boot_environments(None).unwrap();
+
+        let is_denied = |result: zbus::Result<zbus::Message>| match result {
+            Err(zbus::Error::MethodError(name, _, _)) => {
+                name == "org.freedesktop.DBus.Error.AccessDenied"
+            }
+            _ => false,
+        };
+        let mut checked = HashSet::new();
+        macro_rules! assert_denied {
+            ($path:expr, $interface:expr, $method:expr, $body:expr) => {
+                let result = call(&conn, $path, $interface, $method, &$body).await;
+                assert!(is_denied(result), "{} should be denied", $method);
+                checked.insert($method.to_string());
+            };
+        }
+        let no_props: Vec<String> = Vec::new();
+
+        let (path, iface) = (BOOT_ENV_PATH, MANAGER_INTERFACE);
+        assert_denied!(path, iface, "Activate", ("alt", false, ""));
+        assert_denied!(path, iface, "ClearTemporaryActivations", ("",));
+        assert_denied!(path, iface, "Create", ("new", "", "", &no_props, ""));
+        assert_denied!(path, iface, "CreateEmpty", ("new", "", &no_props, ""));
+        assert_denied!(path, iface, "Describe", ("alt", "Changed", ""));
+        assert_denied!(path, iface, "Destroy", ("alt", false, false, ""));
+        assert_denied!(path, iface, "DestroySnapshot", ("alt", "backup", ""));
+        assert_denied!(path, iface, "Init", ("zfake",));
+        assert_denied!(path, iface, "Mount", ("alt", "/mnt", false, ""));
+        assert_denied!(path, iface, "Rename", ("alt", "new", ""));
+        assert_denied!(path, iface, "Rollback", ("alt", "backup", false, ""));
+        assert_denied!(path, iface, "SetAutoSnapshot", ("alt", false, ""));
+        assert_denied!(path, iface, "Snapshot", ("alt", "", ""));
+        assert_denied!(path, iface, "Unmount", ("alt", false, ""));
+
+        // Everything else must be read-only.
+        let unchecked = &method_names(&conn, path, iface).await - &checked;
+        let read_only = ["GetSnapshots", "Refresh"].map(String::from);
+        assert_eq!(unchecked, HashSet::from(read_only));
+
+        checked.clear();
+        let path = be_object_path(EmulatorClient::generate_guid("alt"));
+        let (path, iface) = (path.as_str(), BOOT_ENV_INTERFACE);
+        assert_denied!(path, iface, "Activate", (false,));
+        assert_denied!(path, iface, "Describe", ("Changed",));
+        assert_denied!(path, iface, "Destroy", (false, false));
+        assert_denied!(path, iface, "DestroySnapshot", ("backup",));
+        assert_denied!(path, iface, "Mount", ("/mnt", false));
+        assert_denied!(path, iface, "Rename", ("new",));
+        assert_denied!(path, iface, "Rollback", ("backup", false));
+        assert_denied!(path, iface, "Snapshot", ("", ""));
+        assert_denied!(path, iface, "Unmount", (false,));
+
+        let unchecked = &method_names(&conn, path, iface).await - &checked;
+        assert_eq!(unchecked, HashSet::from(["GetSnapshots".to_string()]));
+
+        let args = (iface, "AutoSnapshot", zvariant::Value::from(false));
+        assert_denied!(path, "org.freedesktop.DBus.Properties", "Set", args);
+
+        let after = client.lock().unwrap().get_boot_environments(None).unwrap();
+        assert_eq!(after, before);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_object_methods() {
+        let client = Arc::new(Mutex::new(EmulatorClient::sampled()));
+        let (conn, _service) = connect(client).await;
+        call_manager(&conn, "Refresh", &()).await.unwrap();
+        let blocking_conn = blocking::Connection::from(conn.clone());
+        let messages = blocking::MessageIterator::from(&blocking_conn);
+
+        let path = be_object_path(EmulatorClient::generate_guid("alt"));
+        macro_rules! call {
+            ($method:expr, $body:expr) => {
+                call(&conn, &path, BOOT_ENV_INTERFACE, $method, &$body)
+                    .await
+                    .unwrap()
+            };
+        }
+        call!("Activate", (true,));
+        call!("Describe", ("Changed",));
+        call!("Mount", ("/mnt", true));
+        let args = (
+            BOOT_ENV_INTERFACE,
+            "AutoSnapshot",
+            zvariant::Value::from(false),
+        );
+        call(
+            &conn,
+            &path,
+            "org.freedesktop.DBus.Properties",
+            "Set",
+            &args,
+        )
+        .await
+        .unwrap();
+        let reply = call!("Snapshot", ("backup", ""));
+        assert_eq!(reply.body().deserialize::<String>().unwrap(), "alt@backup");
+        let reply = call!("GetSnapshots", ());
+        let snapshots: Vec<(String, Root, String, u64, i64)> = reply.body().deserialize().unwrap();
+        assert_eq!(snapshots.len(), 1);
+        call!("DestroySnapshot", ("backup",));
+        call!("Rename", ("renamed",));
+        call!("Unmount", (false,));
+        call!("Destroy", (false, false));
+
+        // Changes should be signalled until the object is removed.
+        let mut changes = Vec::new();
+        tokio::task::block_in_place(|| {
+            for message in messages {
+                let message = message.unwrap();
+                let header = message.header();
+                match header.member().map(|member| member.as_str()) {
+                    Some("InterfacesRemoved") => break,
+                    Some("PropertiesChanged") if header.path() == Some(&path) => {}
+                    _ => continue,
+                }
+                let body = message.body();
+                let (_, changed, _): (&str, HashMap<&str, zvariant::Value>, Vec<&str>) =
+                    body.deserialize().unwrap();
+                changes.extend(
+                    changed
+                        .iter()
+                        .map(|(name, value)| format!("{name}={value}")),
+                );
+            }
+        });
+        assert_eq!(
+            changes,
+            [
+                "BootOnce=true",
+                "Description=\"Changed\"",
+                "Mountpoint=\"/mnt\"",
+                "AutoSnapshot=false",
+                "Name=\"renamed\"",
+                "Mountpoint=\"\"",
+            ]
+        );
+    }
+
     #[test]
     fn test_be_object_path() {
         assert_eq!(
-            be_object_path(0x1234567890abcdef).as_str(),
-            format!("{}/1234567890abcdef", BOOT_ENV_PATH)
-        );
-        assert_eq!(
-            be_object_path(0x0).as_str(),
-            format!("{}/0000000000000000", BOOT_ENV_PATH)
+            be_object_path(0xabc).as_str(),
+            "/ca/kamacite/BootEnvironments/0000000000000abc"
         );
     }
 
@@ -1686,7 +1855,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_object_methods_after_external_renames() {
+    async fn test_object_methods_after_external_changes() {
         let client = Arc::new(Mutex::new(EmulatorClient::sampled()));
         let (conn, _service) = connect(client.clone()).await;
         let no_props: Vec<String> = Vec::new();
@@ -1697,54 +1866,33 @@ mod tests {
             let bes = client.lock().unwrap().get_boot_environments(None).unwrap();
             bes.into_iter().find(|be| be.guid == guid)
         };
-
-        // Swap two names behind the daemon's back.
-        let swap = || {
-            let client = client.lock().unwrap();
-            client.rename("alt", "tmp", None).unwrap();
-            client.rename("other", "alt", None).unwrap();
-            client.rename("tmp", "other", None).unwrap();
-        };
         let alt = EmulatorClient::generate_guid("alt");
         let other = EmulatorClient::generate_guid("other");
         let path = be_object_path(alt);
 
-        swap();
+        // Swap two names behind the daemon's back.
+        {
+            let client = client.lock().unwrap();
+            client.rename("alt", "tmp", None).unwrap();
+            client.rename("other", "alt", None).unwrap();
+            client.rename("tmp", "other", None).unwrap();
+        }
         call(&conn, &path, BOOT_ENV_INTERFACE, "Describe", &("Changed",))
             .await
             .unwrap();
         assert_eq!(find(alt).unwrap().description.unwrap(), "Changed");
         assert_eq!(find(other).unwrap().description, None);
 
-        swap();
-        call(&conn, &path, BOOT_ENV_INTERFACE, "Destroy", &(false, false))
-            .await
-            .unwrap();
-        assert!(find(alt).is_none());
-        assert!(find(other).is_some());
-    }
-
-    #[tokio::test]
-    async fn test_object_methods_after_external_replacement() {
-        let client = Arc::new(Mutex::new(EmulatorClient::sampled()));
-        let (conn, _service) = connect(client.clone()).await;
-        call_manager(&conn, "Refresh", &()).await.unwrap();
-
-        // Destroy a boot environment and reuse its name behind the daemon's
-        // back.
+        // Destroy one of them and reuse its name.
         {
             let client = client.lock().unwrap();
-            let alt = Label::Name("alt".to_string());
-            client.destroy(&alt, false, false, None).unwrap();
-            client.create_empty("new", None, None, &[], None).unwrap();
-            client.rename("new", "alt", None).unwrap();
+            let label = Label::Name("other".to_string());
+            client.destroy(&label, false, false, None).unwrap();
+            client.rename("alt", "other", None).unwrap();
         }
-
-        let path = be_object_path(EmulatorClient::generate_guid("alt"));
         let result = call(&conn, &path, BOOT_ENV_INTERFACE, "Destroy", &(false, false)).await;
         assert!(result.unwrap_err().to_string().contains("not found"));
-        let bes = client.lock().unwrap().get_boot_environments(None).unwrap();
-        assert!(bes.iter().any(|be| be.name == "alt"));
+        assert!(find(other).is_some());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
