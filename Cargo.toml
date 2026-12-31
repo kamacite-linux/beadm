@@ -8,25 +8,24 @@ clap = { version = "4.0", features = ["derive"] }
 thiserror = "1.0"
 chrono = { version = "0.4", features = ["serde"] }
 libc = "0.2"
-zbus = { version = "5.0", features = ["tokio", "blocking-api"], optional = true }
-zvariant = { version = "5.0", optional = true }
+zbus = { version = "6.11", default-features = false, features = ["tokio", "proxy", "service", "object-manager", "tracing"], optional = true }
 serde = { version = "1.0", optional = true }
 serde_json = { version = "1.0", optional = true }
 tracing = { version = "0.1.41", optional = true }
 tracing-subscriber = { version = "0.3.20", optional = true, features = ["env-filter"] }
 anyhow = "1.0"
-zbus_polkit = { version = "5.0.0", default-features = false, optional = true }
-event-listener = "5.4.1"
-tokio = { version = "1.47.1", features = ["rt", "rt-multi-thread", "sync"], optional = true }
+zbus_polkit = { version = "7.1", default-features = false, optional = true }
+tokio = { version = "1.47.1", features = ["rt", "rt-multi-thread", "sync", "time"], optional = true }
 sd-notify = { version = "0.4.5", optional = true }
 getrandom = "0.3.3"
 
 [features]
 default = ["dbus", "hooks"]
-dbus = ["zbus", "zvariant", "zbus_polkit", "tokio", "serde", "tracing", "tracing-subscriber", "sd-notify"]
+dbus = ["zbus", "zbus_polkit", "tokio", "serde", "tracing", "tracing-subscriber", "sd-notify"]
 hooks = ["serde_json", "serde/derive"]
 
 [dev-dependencies]
 tempfile = "3.0"
-tokio = { version = "1.47.1", features = ["macros", "net", "time"] }
-zbus = { version = "5.0", features = ["bus-impl"] }
+futures-util = { version = "0.3", default-features = false }
+tokio = { version = "1.47.1", features = ["macros"] }
+zbus = { version = "6.11", features = ["bus-impl"] }

@@ -10,7 +10,7 @@ use std::str::FromStr;
 use clap::ValueEnum;
 use thiserror::Error as ThisError;
 #[cfg(feature = "dbus")]
-use zvariant::{DeserializeDict, SerializeDict, Type};
+use zbus::{DeserializeDict, SerializeDict, Type};
 
 mod mock;
 pub(crate) mod scan;
@@ -211,7 +211,7 @@ pub enum MountMode {
 #[cfg_attr(feature = "dbus", derive(SerializeDict, DeserializeDict, Type))]
 #[cfg_attr(
     feature = "dbus",
-    zvariant(signature = "a{sv}", rename_all = "PascalCase")
+    zbus(signature = "a{sv}", rename_all = "PascalCase")
 )]
 pub struct BootEnvironment {
     /// The name of this boot environment.
@@ -338,8 +338,8 @@ impl Root {
 }
 
 #[cfg(feature = "zbus")]
-impl zvariant::Type for Root {
-    const SIGNATURE: &'static zvariant::Signature = &zvariant::Signature::Str;
+impl zbus::Type for Root {
+    const SIGNATURE: &'static zbus::Signature = &zbus::Signature::Str;
 }
 
 impl FromStr for Root {

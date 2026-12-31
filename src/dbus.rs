@@ -9,12 +9,10 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
-use event_listener::Listener;
 use tracing;
 use tracing_subscriber;
 use zbus::object_server::SignalEmitter;
-use zbus::{blocking, interface};
-use zvariant::ObjectPath;
+use zbus::{ObjectPath, interface};
 
 use crate::be::{BootEnvironment, Client, Error, Label, MountMode, Root, Snapshot};
 
@@ -34,7 +32,7 @@ fn be_object_path(guid: u64) -> ObjectPath<'static> {
 //
 // Implements the traditional `beadm` commands as D-Bus method calls.
 pub struct ClientProxy {
-    connection: blocking::Connection,
+    connection: zbus::Connection,
     active_root: Option<Root>,
 }
 
@@ -44,27 +42,39 @@ impl ClientProxy {
     ///
     /// This will also ping the D-Bus service to check if it's available.
     pub fn new() -> Result<Self, Error> {
-        // This is equivalent to async_io::block_on(zbus::Connection::system())?.
-        let connection = zbus::blocking::Connection::system()?;
+        let connection = zbus::block_on(zbus::Connection::system())?;
         // Look up the ActiveRoot property, which is an indirect way to check if
         // the service is available and we're likely to need anyway.
-        let result = connection
-            .call_method(
-                Some(SERVICE_NAME),
-                BOOT_ENV_PATH,
-                Some("org.freedesktop.DBus.Properties"),
-                "Get",
-                &(MANAGER_INTERFACE, "ActiveRoot"),
-            )?
-            .body();
+        let result = zbus::block_on(connection.call_method(
+            Some(SERVICE_NAME),
+            BOOT_ENV_PATH,
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &(MANAGER_INTERFACE, "ActiveRoot"),
+        ))?
+        .body();
         let active_root = match result.deserialize()? {
-            zvariant::Value::Str(root) => Some(Root::from_str(&root)?),
+            zbus::Variant::Str(root) => Some(Root::from_str(&root)?),
             _ => None,
         };
         Ok(Self {
             connection,
             active_root,
         })
+    }
+
+    /// Call a method on the boot environment manager and wait for the reply.
+    fn call<B>(&self, interface: &str, method: &str, body: &B) -> zbus::Result<zbus::Message>
+    where
+        B: serde::Serialize + zbus::DynamicType,
+    {
+        zbus::block_on(self.connection.call_method(
+            Some(SERVICE_NAME),
+            BOOT_ENV_PATH,
+            Some(interface),
+            method,
+            body,
+        ))
     }
 }
 
@@ -81,10 +91,8 @@ impl Client for ClientProxy {
         let src = source.map(|label| label.to_string()).unwrap_or_default();
         let props: Vec<String> = properties.to_vec();
         let beroot = root.map(|r| r.as_str()).unwrap_or_default();
-        self.connection.call_method(
-            Some(SERVICE_NAME),
-            BOOT_ENV_PATH,
-            Some(MANAGER_INTERFACE),
+        self.call(
+            MANAGER_INTERFACE,
             "Create",
             &(be_name, desc, src, props, beroot),
         )?;
@@ -102,10 +110,8 @@ impl Client for ClientProxy {
         let desc = description.unwrap_or("");
         let props: Vec<String> = properties.to_vec();
         let beroot = root.map(|r| r.as_str()).unwrap_or_default();
-        self.connection.call_method(
-            Some(SERVICE_NAME),
-            BOOT_ENV_PATH,
-            Some(MANAGER_INTERFACE),
+        self.call(
+            MANAGER_INTERFACE,
             "CreateEmpty",
             &(be_name, desc, props, beroot),
         )?;
@@ -121,17 +127,13 @@ impl Client for ClientProxy {
     ) -> Result<(), Error> {
         let beroot = root.map(|r| r.as_str()).unwrap_or_default();
         match target {
-            Label::Name(name) => self.connection.call_method(
-                Some(SERVICE_NAME),
-                BOOT_ENV_PATH,
-                Some(MANAGER_INTERFACE),
+            Label::Name(name) => self.call(
+                MANAGER_INTERFACE,
                 "Destroy",
                 &(name, force_unmount, snapshots, beroot),
             ),
-            Label::Snapshot(name, snapshot) => self.connection.call_method(
-                Some(SERVICE_NAME),
-                BOOT_ENV_PATH,
-                Some(MANAGER_INTERFACE),
+            Label::Snapshot(name, snapshot) => self.call(
+                MANAGER_INTERFACE,
                 "DestroySnapshot",
                 &(name, snapshot, beroot),
             ),
@@ -152,17 +154,14 @@ impl Client for ClientProxy {
             MountMode::ReadWrite => false,
         };
         let mountpoint = mountpoint.map_or("".to_string(), |mp| mp.to_string_lossy().to_string());
-        self.connection
-            .call_method(
-                Some(SERVICE_NAME),
-                BOOT_ENV_PATH,
-                Some(MANAGER_INTERFACE),
-                "Mount",
-                &(be_name, mountpoint, read_only, beroot),
-            )?
-            .body()
-            .deserialize()
-            .map_err(From::from)
+        self.call(
+            MANAGER_INTERFACE,
+            "Mount",
+            &(be_name, mountpoint, read_only, beroot),
+        )?
+        .body()
+        .deserialize()
+        .map_err(From::from)
     }
 
     fn unmount(
@@ -173,14 +172,7 @@ impl Client for ClientProxy {
     ) -> Result<Option<PathBuf>, Error> {
         let beroot = root.map(|r| r.as_str()).unwrap_or_default();
         let result: String = self
-            .connection
-            .call_method(
-                Some(SERVICE_NAME),
-                BOOT_ENV_PATH,
-                Some(MANAGER_INTERFACE),
-                "Unmount",
-                &(be_name, force, beroot),
-            )?
+            .call(MANAGER_INTERFACE, "Unmount", &(be_name, force, beroot))?
             .body()
             .deserialize()?;
 
@@ -198,37 +190,19 @@ impl Client for ClientProxy {
 
     fn rename(&self, be_name: &str, new_name: &str, root: Option<&Root>) -> Result<(), Error> {
         let beroot = root.map(|r| r.as_str()).unwrap_or_default();
-        self.connection.call_method(
-            Some(SERVICE_NAME),
-            BOOT_ENV_PATH,
-            Some(MANAGER_INTERFACE),
-            "Rename",
-            &(be_name, new_name, beroot),
-        )?;
+        self.call(MANAGER_INTERFACE, "Rename", &(be_name, new_name, beroot))?;
         Ok(())
     }
 
     fn activate(&self, be_name: &str, temporary: bool, root: Option<&Root>) -> Result<(), Error> {
         let beroot = root.map(|r| r.as_str()).unwrap_or_default();
-        self.connection.call_method(
-            Some(SERVICE_NAME),
-            BOOT_ENV_PATH,
-            Some(MANAGER_INTERFACE),
-            "Activate",
-            &(be_name, temporary, beroot),
-        )?;
+        self.call(MANAGER_INTERFACE, "Activate", &(be_name, temporary, beroot))?;
         Ok(())
     }
 
     fn clear_boot_once(&self, root: Option<&Root>) -> Result<(), Error> {
         let beroot = root.map(|r| r.as_str()).unwrap_or_default();
-        self.connection.call_method(
-            Some(SERVICE_NAME),
-            BOOT_ENV_PATH,
-            Some(MANAGER_INTERFACE),
-            "ClearTemporaryActivations",
-            &(beroot,),
-        )?;
+        self.call(MANAGER_INTERFACE, "ClearTemporaryActivations", &(beroot,))?;
         Ok(())
     }
 
@@ -240,10 +214,8 @@ impl Client for ClientProxy {
         root: Option<&Root>,
     ) -> Result<(), Error> {
         let beroot = root.map(|r| r.as_str()).unwrap_or_default();
-        self.connection.call_method(
-            Some(SERVICE_NAME),
-            BOOT_ENV_PATH,
-            Some(MANAGER_INTERFACE),
+        self.call(
+            MANAGER_INTERFACE,
             "Rollback",
             &(be_name, snapshot, destroy_snapshots, beroot),
         )?;
@@ -256,11 +228,8 @@ impl Client for ClientProxy {
             None => return Err(Error::NoActiveBootEnvironment),
         };
         let body = self
-            .connection
-            .call_method(
-                Some(SERVICE_NAME),
-                BOOT_ENV_PATH,
-                Some("org.freedesktop.DBus.ObjectManager"),
+            .call(
+                "org.freedesktop.DBus.ObjectManager",
                 "GetManagedObjects",
                 &(),
             )?
@@ -287,14 +256,7 @@ impl Client for ClientProxy {
     fn get_snapshots(&self, be_name: &str, root: Option<&Root>) -> Result<Vec<Snapshot>, Error> {
         let beroot = root.map(|r| r.as_str()).unwrap_or_default();
         let snapshots_data: Vec<(String, Root, String, u64, i64)> = self
-            .connection
-            .call_method(
-                Some(SERVICE_NAME),
-                BOOT_ENV_PATH,
-                Some(MANAGER_INTERFACE),
-                "GetSnapshots",
-                &(be_name, beroot),
-            )?
+            .call(MANAGER_INTERFACE, "GetSnapshots", &(be_name, beroot))?
             .body()
             .deserialize()?;
 
@@ -325,27 +287,14 @@ impl Client for ClientProxy {
         let src = source.map(|label| label.to_string()).unwrap_or_default();
         let desc = description.unwrap_or("");
         let beroot = root.map(|r| r.as_str()).unwrap_or_default();
-        self.connection
-            .call_method(
-                Some(SERVICE_NAME),
-                BOOT_ENV_PATH,
-                Some(MANAGER_INTERFACE),
-                "Snapshot",
-                &(src, desc, beroot),
-            )?
+        self.call(MANAGER_INTERFACE, "Snapshot", &(src, desc, beroot))?
             .body()
             .deserialize()
             .map_err(From::from)
     }
 
     fn init(&self, pool: &str) -> Result<(), Error> {
-        self.connection.call_method(
-            Some(SERVICE_NAME),
-            BOOT_ENV_PATH,
-            Some(MANAGER_INTERFACE),
-            "Init",
-            &(pool,),
-        )?;
+        self.call(MANAGER_INTERFACE, "Init", &(pool,))?;
         Ok(())
     }
 
@@ -357,10 +306,8 @@ impl Client for ClientProxy {
     ) -> Result<(), Error> {
         let target_str = target.to_string();
         let beroot = root.map(|r| r.as_str()).unwrap_or_default();
-        self.connection.call_method(
-            Some(SERVICE_NAME),
-            BOOT_ENV_PATH,
-            Some(MANAGER_INTERFACE),
+        self.call(
+            MANAGER_INTERFACE,
             "Describe",
             &(target_str, description, beroot),
         )?;
@@ -369,10 +316,8 @@ impl Client for ClientProxy {
 
     fn auto_snapshot(&self, name: &str, enabled: bool, root: Option<&Root>) -> Result<(), Error> {
         let beroot = root.map(|r| r.as_str()).unwrap_or_default();
-        self.connection.call_method(
-            Some(SERVICE_NAME),
-            BOOT_ENV_PATH,
-            Some(MANAGER_INTERFACE),
+        self.call(
+            MANAGER_INTERFACE,
             "SetAutoSnapshot",
             &(name, enabled, beroot),
         )?;
@@ -903,7 +848,7 @@ impl<T: Client + 'static> BootEnvironmentManager<T> {
             if guids.insert(guid) {
                 let obj = BootEnvironmentObject::new(env.clone(), self.clone());
                 let path = be_object_path(guid);
-                if object_server.at(&path, obj).await? {
+                if object_server.at(&path, obj).await?.is_none() {
                     tracing::debug!(path = path.to_string(), "Added boot environment object");
                 }
             }
@@ -1326,7 +1271,7 @@ async fn check_authorization(
             &subject,
             action_id,
             &std::collections::HashMap::new(),
-            zbus_polkit::policykit1::CheckAuthorizationFlags::AllowUserInteraction.into(),
+            zbus_polkit::policykit1::CheckAuthorizationFlags::ALLOW_USER_INTERACTION,
             "", // No cancellation support.
         )
         .await
@@ -1369,9 +1314,9 @@ pub async fn serve<T: Client + 'static>(client: T, use_session_bus: bool) -> zbu
         .init();
 
     let builder = if use_session_bus {
-        zbus::connection::Builder::session()?
+        zbus::connection::Builder::session()
     } else {
-        zbus::connection::Builder::system()?
+        zbus::connection::Builder::system()
     };
 
     // We don't use the usual zbus builder pattern for all our interfaces here,
@@ -1381,7 +1326,7 @@ pub async fn serve<T: Client + 'static>(client: T, use_session_bus: bool) -> zbu
     //
     // Instead, start by registering the manager.
     let connection = builder
-        .serve_at(BOOT_ENV_PATH, BootEnvironmentManager::new(client))?
+        .serve_at(BOOT_ENV_PATH, BootEnvironmentManager::new(client))
         .build()
         .await?;
 
@@ -1410,10 +1355,10 @@ pub async fn serve<T: Client + 'static>(client: T, use_session_bus: bool) -> zbu
     // Wait up to five minutes of inactivity before shutting down again.
     let mut idle_count = 0;
     while idle_count < 5 {
-        if connection
-            .monitor_activity()
-            .wait_timeout(std::time::Duration::from_secs(60))
-            .is_none()
+        let timeout = std::time::Duration::from_secs(60);
+        if tokio::time::timeout(timeout, connection.monitor_activity())
+            .await
+            .is_err()
         {
             idle_count += 1;
         } else {
@@ -1442,6 +1387,7 @@ pub async fn serve<T: Client + 'static>(client: T, use_session_bus: bool) -> zbu
 mod tests {
     use super::*;
     use crate::be::EmulatorClient;
+    use futures_util::StreamExt;
 
     /// Connect directly to a boot environment service as root, without a
     /// message bus.
@@ -1463,25 +1409,23 @@ mod tests {
             client,
             guids: Default::default(),
         };
-        let (ours, theirs) = tokio::net::UnixStream::pair().unwrap();
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
         let service = zbus::connection::Builder::unix_stream(theirs)
             .server(zbus::Guid::generate())
-            .unwrap()
             .p2p()
             .serve_at(BOOT_ENV_PATH, manager)
-            .unwrap()
             .serve_at(BOOT_ENV_PATH, zbus::fdo::ObjectManager)
-            .unwrap()
             .build();
         let service = tokio::spawn(service);
         let caller = zbus::connection::Builder::unix_stream(ours)
             .p2p()
             .serve_at("/org/freedesktop/DBus", FakeBus { uid })
-            .unwrap()
             .build()
             .await
             .unwrap();
-        caller.set_unique_name(":1.1").unwrap();
+        // Calls to the message bus need to reach `FakeBus`.
+        #[allow(deprecated)]
+        caller.set_unique_name("org.freedesktop.DBus").unwrap();
         (caller, service.await.unwrap().unwrap())
     }
 
@@ -1506,7 +1450,7 @@ mod tests {
         body: &B,
     ) -> zbus::Result<zbus::Message>
     where
-        B: serde::Serialize + zvariant::DynamicType,
+        B: serde::Serialize + zbus::DynamicType,
     {
         conn.call_method(None::<&str>, path, Some(interface), method, body)
             .await
@@ -1515,7 +1459,7 @@ mod tests {
     /// Call a method on the boot environment manager.
     async fn call_manager<B>(conn: &zbus::Connection, method: &str, body: &B) -> zbus::Result<()>
     where
-        B: serde::Serialize + zvariant::DynamicType,
+        B: serde::Serialize + zbus::DynamicType,
     {
         call(conn, BOOT_ENV_PATH, MANAGER_INTERFACE, method, body)
             .await
@@ -1577,7 +1521,7 @@ mod tests {
         let (conn, _service) = connect(client.clone()).await;
         let proxy = ClientProxy {
             active_root: client.lock().unwrap().active_root().cloned(),
-            connection: conn.into(),
+            connection: conn,
         };
         let list = |root: Option<&Root>| {
             let client = client.lock().unwrap();
@@ -1670,9 +1614,7 @@ mod tests {
         let before = client.lock().unwrap().get_boot_environments(None).unwrap();
 
         let is_denied = |result: zbus::Result<zbus::Message>| match result {
-            Err(zbus::Error::MethodError(name, _, _)) => {
-                name == "org.freedesktop.DBus.Error.AccessDenied"
-            }
+            Err(zbus::Error::FDO(e)) => matches!(*e, zbus::fdo::Error::AccessDenied(_)),
             _ => false,
         };
         let mut checked = HashSet::new();
@@ -1722,7 +1664,7 @@ mod tests {
         let unchecked = &method_names(&conn, path, iface).await - &checked;
         assert_eq!(unchecked, HashSet::from(["GetSnapshots".to_string()]));
 
-        let args = (iface, "AutoSnapshot", zvariant::Value::from(false));
+        let args = (iface, "AutoSnapshot", zbus::Variant::from(false));
         assert_denied!(path, "org.freedesktop.DBus.Properties", "Set", args);
 
         let after = client.lock().unwrap().get_boot_environments(None).unwrap();
@@ -1734,8 +1676,7 @@ mod tests {
         let client = Arc::new(Mutex::new(EmulatorClient::sampled()));
         let (conn, _service) = connect(client).await;
         call_manager(&conn, "Refresh", &()).await.unwrap();
-        let blocking_conn = blocking::Connection::from(conn.clone());
-        let messages = blocking::MessageIterator::from(&blocking_conn);
+        let mut messages = zbus::MessageStream::from(&conn);
 
         let path = be_object_path(EmulatorClient::generate_guid("alt"));
         macro_rules! call {
@@ -1751,7 +1692,7 @@ mod tests {
         let args = (
             BOOT_ENV_INTERFACE,
             "AutoSnapshot",
-            zvariant::Value::from(false),
+            zbus::Variant::from(false),
         );
         call(
             &conn,
@@ -1774,25 +1715,23 @@ mod tests {
 
         // Changes should be signalled until the object is removed.
         let mut changes = Vec::new();
-        tokio::task::block_in_place(|| {
-            for message in messages {
-                let message = message.unwrap();
-                let header = message.header();
-                match header.member().map(|member| member.as_str()) {
-                    Some("InterfacesRemoved") => break,
-                    Some("PropertiesChanged") if header.path() == Some(&path) => {}
-                    _ => continue,
-                }
-                let body = message.body();
-                let (_, changed, _): (&str, HashMap<&str, zvariant::Value>, Vec<&str>) =
-                    body.deserialize().unwrap();
-                changes.extend(
-                    changed
-                        .iter()
-                        .map(|(name, value)| format!("{name}={value}")),
-                );
+        while let Some(message) = messages.next().await {
+            let message = message.unwrap();
+            let header = message.header();
+            match header.member().map(|member| member.as_str()) {
+                Some("InterfacesRemoved") => break,
+                Some("PropertiesChanged") if header.path() == Some(&path) => {}
+                _ => continue,
             }
-        });
+            let body = message.body();
+            let (_, changed, _): (&str, HashMap<&str, zbus::Variant>, Vec<&str>) =
+                body.deserialize().unwrap();
+            changes.extend(
+                changed
+                    .iter()
+                    .map(|(name, value)| format!("{name}={value}")),
+            );
+        }
         assert_eq!(
             changes,
             [
@@ -1830,7 +1769,7 @@ mod tests {
 
         let path = be_object_path(EmulatorClient::generate_guid("alt"));
         let interface = "org.freedesktop.DBus.Properties";
-        let value = zvariant::Value::from(false);
+        let value = zbus::Variant::from(false);
         let args = (BOOT_ENV_INTERFACE, "AutoSnapshot", value);
         let timeout = std::time::Duration::from_secs(10);
         tokio::time::timeout(timeout, call(&conn, &path, interface, "Set", &args))
@@ -1840,7 +1779,7 @@ mod tests {
 
         let args = (BOOT_ENV_INTERFACE, "AutoSnapshot");
         let reply = call(&conn, &path, interface, "Get", &args).await.unwrap();
-        let value: zvariant::OwnedValue = reply.body().deserialize().unwrap();
+        let value: zbus::OwnedVariant = reply.body().deserialize().unwrap();
         assert!(!bool::try_from(value).unwrap());
 
         // The other change should be picked up without another call.
@@ -1923,7 +1862,7 @@ mod tests {
             )
             .await
             .unwrap();
-            let path: zvariant::OwnedObjectPath = reply.body().deserialize().unwrap();
+            let path: zbus::OwnedObjectPath = reply.body().deserialize().unwrap();
             call(&conn, &path, BOOT_ENV_INTERFACE, "Destroy", &(false, false))
                 .await
                 .unwrap();
