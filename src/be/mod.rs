@@ -93,7 +93,7 @@ pub enum Error {
 
     #[cfg(feature = "dbus")]
     #[error("D-Bus error: {0}")]
-    ZbusError(#[from] zbus::Error),
+    ZbusError(zbus::Error),
 }
 
 #[cfg(feature = "dbus")]
@@ -128,6 +128,14 @@ impl From<Error> for zbus::fdo::Error {
             Error::LibzfsError(_) => zbus::fdo::Error::Failed(err.to_string()),
             Error::ZbusError(e) => e.into(),
         }
+    }
+}
+
+// Deriving this would also make it the source, and print the message twice.
+#[cfg(feature = "dbus")]
+impl From<zbus::Error> for Error {
+    fn from(err: zbus::Error) -> Self {
+        Error::ZbusError(err)
     }
 }
 
@@ -524,6 +532,8 @@ mod tests {
             zbus::fdo::Error::UnknownObject("Boot environment 'missing' not found".to_string())
                 .into()
         );
+        // The message already includes the original error.
+        assert!(std::error::Error::source(&Error::from(err)).is_none());
     }
 
     #[test]

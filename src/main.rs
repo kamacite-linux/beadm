@@ -766,6 +766,7 @@ fn execute_command<T: Client + 'static>(
                 .build()
                 .expect("launch of a multi-threaded tokio runtime")
                 .block_on(dbus::serve(client, *user))
+                .map_err(Error::from)
                 .context("Failed to start D-Bus service")?;
             Ok(())
         }
