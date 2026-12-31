@@ -44,7 +44,7 @@ The `beadm` binary can be built with Cargo, but the project requires Meson and
 `scdoc` for a real installation. The usual Meson workflow applies:
 
 ```bash
-meson setup build
+meson setup --buildtype=release build
 meson compile -C build
 meson install -C build
 ```
