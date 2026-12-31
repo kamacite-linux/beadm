@@ -13,7 +13,7 @@ use thiserror::Error as ThisError;
 use zbus::{DeserializeDict, SerializeDict, Type};
 
 mod mock;
-pub(crate) mod scan;
+pub mod scan;
 mod validation;
 mod zfs;
 
@@ -325,16 +325,12 @@ impl Root {
         zfs::DatasetName::from_str(&self.path).unwrap()
     }
 
-    pub(crate) fn to_string(&self) -> String {
-        self.path.clone()
-    }
-
-    pub(crate) fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &str {
         self.path.as_str()
     }
 }
 
-#[cfg(feature = "zbus")]
+#[cfg(feature = "dbus")]
 impl zbus::Type for Root {
     const SIGNATURE: &'static zbus::Signature = &zbus::Signature::Str;
 }
@@ -482,7 +478,7 @@ pub(crate) fn generate_temp_mountpoint() -> PathBuf {
 }
 
 /// Check if a mountpoint directory looks like one of our temporary ones.
-pub(crate) fn is_temp_mountpoint(path: &PathBuf) -> bool {
+pub fn is_temp_mountpoint(path: &PathBuf) -> bool {
     if path.starts_with(std::path::Path::new("/run/be")) {
         return true;
     }

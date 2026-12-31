@@ -6,7 +6,7 @@
 
 use anyhow::{Context, Result};
 
-use crate::be::Client;
+use be::Client;
 
 pub fn execute_apt_hook<T: Client>(client: &T) -> Result<()> {
     for msg in apthooks::socket()? {

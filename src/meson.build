@@ -1,11 +1,6 @@
 # -*- meson-indent-basic: 8 -*-
 
 sources = files(
-        'be/mock.rs',
-        'be/mod.rs',
-        'be/scan.rs',
-        'be/validation.rs',
-        'be/zfs.rs',
         'dbus.rs',
         'hooks.rs',
         'main.rs',
@@ -45,7 +40,7 @@ cargo_env = []
 custom_target(
         'beadm',
         output : 'beadm',
-        input : sources,
+        input : [sources, libbe_sources],
         build_by_default : true,
         console : true,
         # Note this is required until cargo stabilises --artifact-dir.

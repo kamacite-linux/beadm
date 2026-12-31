@@ -112,4 +112,5 @@ conf = configuration_data({'bindir' : bindir, 'bus_name' : bus_name})
 
 subdir('data')
 subdir('doc')
+subdir('libbe')
 subdir('src')

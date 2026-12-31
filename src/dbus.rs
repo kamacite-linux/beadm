@@ -14,7 +14,7 @@ use tracing_subscriber;
 use zbus::object_server::SignalEmitter;
 use zbus::{ObjectPath, interface};
 
-use crate::be::{BootEnvironment, Client, Error, Label, MountMode, Root, Snapshot};
+use be::{BootEnvironment, Client, Error, Label, MountMode, Root, Snapshot};
 
 // D-Bus service constants
 const SERVICE_NAME: &str = "ca.kamacite.BootEnvironments1";
@@ -1224,7 +1224,7 @@ impl<T: Client + 'static> BootEnvironmentManager<T> {
     fn active_root(&self) -> String {
         self.active_root
             .as_ref()
-            .map(|root| root.to_string())
+            .map(|root| root.as_str().to_string())
             .unwrap_or_default()
     }
 }
@@ -1386,7 +1386,7 @@ pub async fn serve<T: Client + 'static>(client: T, use_session_bus: bool) -> zbu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::be::EmulatorClient;
+    use be::EmulatorClient;
     use futures_util::StreamExt;
 
     /// Connect directly to a boot environment service as root, without a

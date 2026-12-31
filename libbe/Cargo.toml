@@ -1,0 +1,23 @@
+[package]
+name = "libbe"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "be"
+
+[dependencies]
+chrono = "0.4"
+clap = { version = "4.0", features = ["derive"] }
+getrandom = "0.3.3"
+libc = "0.2"
+serde = { version = "1.0", features = ["derive"], optional = true }
+thiserror = "1.0"
+zbus = { version = "6.11", default-features = false, features = ["core"], optional = true }
+
+[features]
+default = ["dbus"]
+dbus = ["dep:serde", "dep:zbus"]
+
+[dev-dependencies]
+tempfile = "3.0"

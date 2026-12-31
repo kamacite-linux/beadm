@@ -1,13 +1,22 @@
-[package]
-name = "beadm"
+[workspace]
+members = ["libbe"]
+# Without this, `cargo test` skips the library.
+default-members = [".", "libbe"]
+
+[workspace.package]
 version = "0.2.4-dev"
 edition = "2024"
 
+[package]
+name = "beadm"
+version.workspace = true
+edition.workspace = true
+
 [dependencies]
+libbe = { path = "libbe", default-features = false }
 clap = { version = "4.0", features = ["derive"] }
 thiserror = "1.0"
 chrono = { version = "0.4", features = ["serde"] }
-libc = "0.2"
 zbus = { version = "6.11", default-features = false, features = ["tokio", "proxy", "service", "object-manager", "tracing"], optional = true }
 serde = { version = "1.0", optional = true }
 serde_json = { version = "1.0", optional = true }
@@ -17,15 +26,13 @@ anyhow = "1.0"
 zbus_polkit = { version = "7.1", default-features = false, optional = true }
 tokio = { version = "1.47.1", features = ["rt", "rt-multi-thread", "sync", "time"], optional = true }
 sd-notify = { version = "0.4.5", optional = true }
-getrandom = "0.3.3"
 
 [features]
 default = ["dbus", "hooks"]
-dbus = ["zbus", "zbus_polkit", "tokio", "serde", "tracing", "tracing-subscriber", "sd-notify"]
+dbus = ["libbe/dbus", "zbus", "zbus_polkit", "tokio", "serde", "tracing", "tracing-subscriber", "sd-notify"]
 hooks = ["serde_json", "serde/derive"]
 
 [dev-dependencies]
-tempfile = "3.0"
 futures-util = { version = "0.3", default-features = false }
 tokio = { version = "1.47.1", features = ["macros"] }
 zbus = { version = "6.11", features = ["bus-impl"] }

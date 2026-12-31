@@ -15,7 +15,6 @@ use be::{
     format_zfs_bytes, is_temp_mountpoint, scan,
 };
 
-mod be;
 #[cfg(feature = "dbus")]
 mod dbus;
 #[cfg(feature = "hooks")]
