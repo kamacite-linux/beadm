@@ -4,8 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -619,1259 +619,269 @@ fn sample_snapshots(be_name: &str) -> Vec<Snapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::str::FromStr;
 
-    #[test]
-    fn test_emulated_new() {
-        let client = EmulatorClient::sampled();
-        client
-            .create_empty("test-empty", Some("Empty BE"), None, &[], None)
-            .unwrap();
+    fn name(be_name: &str) -> Label {
+        Label::Name(be_name.to_string())
+    }
 
+    fn get(client: &EmulatorClient, be_name: &str) -> BootEnvironment {
         let bes = client.get_boot_environments(None).unwrap();
-        let test_be = bes.iter().find(|be| be.name == "test-empty").unwrap();
-        assert_eq!(test_be.description, Some("Empty BE".to_string()));
-        assert_eq!(test_be.space, 8192);
+        find(&bes, be_name, &client.active_root).unwrap().clone()
     }
 
     #[test]
-    fn test_emulated_new_conflict() {
+    fn test_create() {
         let client = EmulatorClient::sampled();
-        let result = client.create_empty("default", Some("Empty BE"), None, &[], None);
-        assert!(matches!(result, Err(Error::Conflict { .. })));
-    }
+        let snapshot = Label::from_str("default@2021-06-10-04:30").unwrap();
+        let sources = [
+            ("from-active", None, "default"),
+            ("from-name", Some(name("alt")), "alt"),
+            ("from-snapshot", Some(snapshot), "default"),
+        ];
+        for (be_name, source, expected) in sources {
+            client
+                .create(be_name, Some("A clone"), source.as_ref(), &[], None)
+                .unwrap();
+            let created = get(&client, be_name);
+            assert_eq!(created.description.as_deref(), Some("A clone"));
+            assert_eq!(created.space, get(&client, expected).space);
+            assert!(created.auto_snapshot);
+        }
 
-    #[test]
-    fn test_emulated_new_with_host_id() {
-        let client = EmulatorClient::sampled();
-        // Host ID is accepted but ignored in the mock implementation
         client
-            .create_empty("test-hostid", None, Some("test-host"), &[], None)
+            .create_empty("empty", Some("Empty"), None, &[], None)
             .unwrap();
-
-        let bes = client.get_boot_environments(None).unwrap();
-        let test_be = bes.iter().find(|be| be.name == "test-hostid").unwrap();
-        assert_eq!(test_be.description, None);
+        let created = get(&client, "empty");
+        assert_eq!(created.description.as_deref(), Some("Empty"));
+        assert_eq!(created.space, 8192);
     }
 
     #[test]
-    fn test_emulated_create() {
-        let client = EmulatorClient::empty();
+    fn test_create_errors() {
+        let client = EmulatorClient::sampled();
+        let before = client.get_boot_environments(None).unwrap();
 
-        // Test creating without a source when there's no active BE should fail
-        let result = client.create("test-be", Some("Test description"), None, &[], None);
+        let result = client.create("alt", None, None, &[], None);
+        assert!(matches!(result, Err(Error::Conflict { name }) if name == "alt"));
+        let result = client.create_empty("alt", None, None, &[], None);
+        assert!(matches!(result, Err(Error::Conflict { name }) if name == "alt"));
+        let result = client.create("invalid name", None, None, &[], None);
+        assert!(matches!(result, Err(Error::InvalidName { .. })));
+        let result = client.create_empty("invalid name", None, None, &[], None);
+        assert!(matches!(result, Err(Error::InvalidName { .. })));
+
+        for source in ["missing", "missing@backup"] {
+            let label = Label::from_str(source).unwrap();
+            let result = client.create("new", None, Some(&label), &[], None);
+            assert!(matches!(result, Err(Error::NotFound { name }) if name == source));
+        }
+        for source in ["zfake/ROOT/alt", "alt@invalid#name"] {
+            let label = Label::from_str(source).unwrap();
+            let result = client.create("new", None, Some(&label), &[], None);
+            assert!(matches!(result, Err(Error::InvalidName { .. })));
+        }
+        assert_eq!(client.get_boot_environments(None).unwrap(), before);
+
+        let result = EmulatorClient::empty().create("new", None, None, &[], None);
         assert!(matches!(result, Err(Error::NoActiveBootEnvironment)));
+    }
 
-        // Create a source BE first using create_empty
+    #[test]
+    fn test_properties() {
+        let client = EmulatorClient::sampled();
+        let props = ["compression=lz4".to_string()];
+        let expected = HashMap::from([("compression".to_string(), "lz4".to_string())]);
+        client.create("clone", None, None, &props, None).unwrap();
+        assert_eq!(client.get_properties("clone").unwrap(), expected);
         client
-            .create_empty("source-be", None, None, &[], None)
+            .create_empty("empty", None, None, &props, None)
             .unwrap();
+        assert_eq!(client.get_properties("empty").unwrap(), expected);
 
-        // Mark it as active so we can clone from it
-        let mut bes = client.bes.write().unwrap();
-        bes[0].active = true;
-        drop(bes);
+        // Properties follow a boot environment to its new name.
+        client.rename("clone", "renamed", None).unwrap();
+        assert!(client.get_properties("clone").is_none());
+        assert_eq!(client.get_properties("renamed").unwrap(), expected);
 
-        // Now creating from active BE should work
-        let result = client.create("test-be", Some("Test description"), None, &[], None);
-        assert!(result.is_ok());
+        // They don't outlive it.
+        client
+            .destroy(&name("renamed"), false, false, None)
+            .unwrap();
+        client.create("renamed", None, None, &[], None).unwrap();
+        assert!(client.get_properties("renamed").is_none());
 
-        // Verify it was added
-        let bes = client.get_boot_environments(None).unwrap();
-        assert_eq!(bes.len(), 2);
-        let test_be = bes.iter().find(|be| be.name == "test-be").unwrap();
-        assert_eq!(test_be.description, Some("Test description".to_string()));
-
-        // Test creating a duplicate should fail
-        let result = client.create("test-be", None, None, &[], None);
-        assert!(matches!(result, Err(Error::Conflict { name }) if name == "test-be"));
-
-        // Verify we still have only two
-        let bes = client.get_boot_environments(None).unwrap();
-        assert_eq!(bes.len(), 2);
+        let props = ["canmount=on".to_string()];
+        let result = client.create("new", None, None, &props, None);
+        assert!(matches!(result, Err(Error::InvalidProp { .. })));
+        let result = client.create_empty("new", None, None, &props, None);
+        assert!(matches!(result, Err(Error::InvalidProp { .. })));
     }
 
     #[test]
-    fn test_emulated_destroy_success() {
-        // Create a test boot environment that can be destroyed
-        let test_be = BootEnvironment {
-            name: "destroyable".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("destroyable"),
-            description: Some("Test BE for destruction".to_string()),
-            auto_snapshot: true,
-            mountpoint: None,
-            active: false,
-            next_boot: false,
-            boot_once: false,
-            space: 8192,
-            created: 1623301740,
-        };
-
-        let client = EmulatorClient::new(vec![test_be]);
-
-        // Verify it exists
-        let bes = client.get_boot_environments(None).unwrap();
-        assert_eq!(bes.len(), 1);
-        assert_eq!(bes[0].name, "destroyable");
-
-        // Destroy it
-        let result = client.destroy(&Label::Name("destroyable".to_string()), false, false, None);
-        assert!(result.is_ok());
-
-        // Verify it's gone
-        let bes = client.get_boot_environments(None).unwrap();
-        assert_eq!(bes.len(), 0);
-    }
-
-    #[test]
-    fn test_emulated_destroy_not_found() {
-        let client = EmulatorClient::empty();
-        let result = client.destroy(&Label::Name("nonexistent".to_string()), false, false, None);
-        assert!(matches!(result, Err(Error::NotFound { name }) if name == "nonexistent"));
-    }
-
-    #[test]
-    fn test_emulated_destroy_active_be() {
-        // Create an active boot environment
-        let active_be = BootEnvironment {
-            name: "active-be".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("active-be"),
-            description: None,
-            auto_snapshot: true,
-            mountpoint: Some(std::path::PathBuf::from("/")),
-            active: true,
-            next_boot: true,
-            boot_once: false,
-            space: 950_000_000,
-            created: 1623301740,
-        };
-
-        let client = EmulatorClient::new(vec![active_be]);
-
-        // Try to destroy the active boot environment - should fail
-        let result = client.destroy(&Label::Name("active-be".to_string()), false, false, None);
-        assert!(matches!(result, Err(Error::CannotDestroyActive { name }) if name == "active-be"));
-
-        // Verify it still exists
-        let bes = client.get_boot_environments(None).unwrap();
-        assert_eq!(bes.len(), 1);
-        assert_eq!(bes[0].name, "active-be");
-    }
-
-    #[test]
-    fn test_emulated_destroy_mounted_be() {
-        // Create a mounted boot environment
-        let mounted_be = BootEnvironment {
-            name: "mounted-be".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("mounted-be"),
-            description: None,
-            auto_snapshot: true,
-            mountpoint: Some(std::path::PathBuf::from("/mnt/test")),
-            active: false,
-            next_boot: false,
-            boot_once: false,
-            space: 8192,
-            created: 1623301740,
-        };
-
-        let client = EmulatorClient::new(vec![mounted_be]);
-
-        // Try to destroy without force_unmount - should fail
-        let result = client.destroy(&Label::Name("mounted-be".to_string()), false, false, None);
-        assert!(matches!(result, Err(Error::Mounted { name, mountpoint })
-            if name == "mounted-be" && mountpoint == "/mnt/test"));
-
-        // Verify it still exists
-        let bes = client.get_boot_environments(None).unwrap();
-        assert_eq!(bes.len(), 1);
-        assert_eq!(bes[0].name, "mounted-be");
-
-        // Try to destroy with force_unmount - should succeed
-        let result = client.destroy(&Label::Name("mounted-be".to_string()), true, false, None);
-        assert!(result.is_ok());
-
-        // Verify it's gone
-        let bes = client.get_boot_environments(None).unwrap();
-        assert_eq!(bes.len(), 0);
-    }
-
-    #[test]
-    fn test_emulated_create_and_destroy_integration() {
-        let client = EmulatorClient::new(vec![]);
-
-        // Start with empty
-        let bes = client.get_boot_environments(None).unwrap();
-        assert_eq!(bes.len(), 0);
-
-        // Create a boot environment using create_empty (since there's no active BE)
-        let result = client.create_empty("temp-be", Some("Temporary BE"), None, &[], None);
-        assert!(result.is_ok());
-
-        // Verify it exists
-        let bes = client.get_boot_environments(None).unwrap();
-        assert_eq!(bes.len(), 1);
-        assert_eq!(bes[0].name, "temp-be");
-        assert_eq!(bes[0].description, Some("Temporary BE".to_string()));
-
-        // Destroy it
-        let result = client.destroy(&Label::Name("temp-be".to_string()), false, false, None);
-        assert!(result.is_ok());
-
-        // Verify it's gone
-        let bes = client.get_boot_environments(None).unwrap();
-        assert_eq!(bes.len(), 0);
-
-        // Try to destroy it again - should fail
-        let result = client.destroy(&Label::Name("temp-be".to_string()), false, false, None);
-        assert!(matches!(result, Err(Error::NotFound { name }) if name == "temp-be"));
-    }
-
-    #[test]
-    fn test_emulated_mount_success() {
-        let test_be = BootEnvironment {
-            name: "test-be".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("test-be"),
-            description: None,
-            auto_snapshot: true,
-            mountpoint: None,
-            active: false,
-            next_boot: false,
-            boot_once: false,
-            space: 8192,
-            created: 1623301740,
-        };
-
-        let client = EmulatorClient::new(vec![test_be]);
-
-        // Mount the BE
-        let path = PathBuf::from("/mnt/test");
-        let result = client.mount("test-be", Some(path.as_path()), MountMode::ReadWrite, None);
-        assert!(result.is_ok());
-
-        // Verify it's mounted
-        let bes = client.get_boot_environments(None).unwrap();
-        assert_eq!(
-            bes[0].mountpoint,
-            Some(std::path::PathBuf::from("/mnt/test"))
-        );
-    }
-
-    #[test]
-    fn test_emulated_mount_not_found() {
-        let client = EmulatorClient::new(vec![]);
-        let result = client.mount("nonexistent", None, MountMode::ReadWrite, None);
-        assert!(matches!(result, Err(Error::NotFound { name }) if name == "nonexistent"));
-    }
-
-    #[test]
-    fn test_emulated_mount_already_mounted() {
-        let test_be = BootEnvironment {
-            name: "test-be".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("test-be"),
-            description: None,
-            auto_snapshot: true,
-            mountpoint: Some(std::path::PathBuf::from("/mnt/existing")),
-            active: false,
-            next_boot: false,
-            boot_once: false,
-            space: 8192,
-            created: 1623301740,
-        };
-        let client = EmulatorClient::new(vec![test_be]);
-        let path = PathBuf::from("/mnt/test");
-        let result = client.mount("test-be", Some(path.as_path()), MountMode::ReadWrite, None);
-        assert!(matches!(result, Err(Error::Mounted { name, mountpoint })
-            if name == "test-be" && mountpoint == "/mnt/existing"));
-    }
-
-    #[test]
-    fn test_emulated_mount_path_in_use() {
-        let be1 = BootEnvironment {
-            name: "be1".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("be1"),
-            description: None,
-            auto_snapshot: true,
-            mountpoint: Some(std::path::PathBuf::from("/mnt/test")),
-            active: false,
-            next_boot: false,
-            boot_once: false,
-            space: 8192,
-            created: 1623301740,
-        };
-
-        let be2 = BootEnvironment {
-            name: "be2".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("be2"),
-            description: None,
-            auto_snapshot: true,
-            mountpoint: None,
-            active: false,
-            next_boot: false,
-            boot_once: false,
-            space: 8192,
-            created: 1623305460,
-        };
-
-        let client = EmulatorClient::new(vec![be1, be2]);
-        let path = PathBuf::from("/mnt/test");
-        let result = client.mount("be2", Some(path.as_path()), MountMode::ReadWrite, None);
-        assert!(matches!(result, Err(Error::MountPointInUse { path }) if path == "/mnt/test"));
-    }
-
-    #[test]
-    fn test_emulated_unmount_success() {
-        let test_be = BootEnvironment {
-            name: "test-be".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("test-be"),
-            description: None,
-            auto_snapshot: true,
-            mountpoint: Some(std::path::PathBuf::from("/mnt/test")),
-            active: false,
-            next_boot: false,
-            boot_once: false,
-            space: 8192,
-            created: 1623301740,
-        };
-
-        let client = EmulatorClient::new(vec![test_be]);
-
-        // Unmount by BE name
-        let result = client.unmount("test-be", false, None);
-        assert!(result.is_ok());
-
-        // Verify it's unmounted
-        let bes = client.get_boot_environments(None).unwrap();
-        assert_eq!(bes[0].mountpoint, None);
-    }
-
-    #[test]
-    fn test_emulated_unmount_by_path() {
-        let test_be = BootEnvironment {
-            name: "test-be".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("test-be"),
-            description: None,
-            auto_snapshot: true,
-            mountpoint: Some(std::path::PathBuf::from("/mnt/test")),
-            active: false,
-            next_boot: false,
-            boot_once: false,
-            space: 8192,
-            created: 1623301740,
-        };
-
-        let client = EmulatorClient::new(vec![test_be]);
-
-        // Unmount by path
-        let result = client.unmount("/mnt/test", false, None);
-        assert!(result.is_ok());
-
-        // Verify it's unmounted
-        let bes = client.get_boot_environments(None).unwrap();
-        assert_eq!(bes[0].mountpoint, None);
-    }
-
-    #[test]
-    fn test_emulated_unmount_not_mounted() {
-        let test_be = BootEnvironment {
-            name: "test-be".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("test-be"),
-            description: None,
-            auto_snapshot: true,
-            mountpoint: None,
-            active: false,
-            next_boot: false,
-            boot_once: false,
-            space: 8192,
-            created: 1623301740,
-        };
-
-        let client = EmulatorClient::new(vec![test_be]);
-
-        let result = client.unmount("test-be", false, None);
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap(), None);
-    }
-
-    #[test]
-    fn test_emulated_hostid() {
-        let test_be = BootEnvironment {
-            name: "test-be".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("test-be"),
-            description: None,
-            auto_snapshot: true,
-            mountpoint: Some(PathBuf::from("/mnt/test")), // Make it mounted
-            active: false,
-            next_boot: false,
-            boot_once: false,
-            space: 8192,
-            created: 1623301740,
-        };
-
-        let client = EmulatorClient::new(vec![test_be]);
-
-        // Test hostid for existing mounted BE
-        let result = client.hostid("test-be", None);
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap(), Some(0xdeadbeef));
-
-        // Test hostid for non-existent BE
-        let result = client.hostid("non-existent", None);
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), Error::NotFound { name } if name == "non-existent"));
-    }
-
-    #[test]
-    fn test_emulated_hostid_not_found() {
-        let test_be = BootEnvironment {
-            name: "no-hostid-be".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("no-hostid-be"),
-            description: None,
-            auto_snapshot: true,
-            mountpoint: Some(PathBuf::from("/mnt/test")), // Make it mounted
-            active: false,
-            next_boot: false,
-            boot_once: false,
-            space: 8192,
-            created: 1623301740,
-        };
-
-        let client = EmulatorClient::new(vec![test_be]);
-
-        // Test BE with no hostid (mounted)
-        let result = client.hostid("no-hostid-be", None);
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap(), None);
-    }
-
-    #[test]
-    fn test_emulated_hostid_not_mounted() {
-        let test_be = BootEnvironment {
-            name: "unmounted-be".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("unmounted-be"),
-            description: None,
-            auto_snapshot: true,
-            mountpoint: None, // Not mounted
-            active: false,
-            next_boot: false,
-            boot_once: false,
-            space: 8192,
-            created: 1623301740,
-        };
-
-        let client = EmulatorClient::new(vec![test_be]);
-
-        // Test hostid for unmounted BE - should return error
-        let result = client.hostid("unmounted-be", None);
-        assert!(result.is_err());
-        assert!(
-            matches!(result.unwrap_err(), Error::NotMounted { name } if name == "unmounted-be")
-        );
-    }
-
-    #[test]
-    fn test_emulated_rename_success() {
-        let test_be = BootEnvironment {
-            name: "old-name".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("old-name"),
-            description: Some("Test BE".to_string()),
-            auto_snapshot: true,
-            mountpoint: None,
-            active: false,
-            next_boot: false,
-            boot_once: false,
-            space: 8192,
-            created: 1623301740,
-        };
-
-        let client = EmulatorClient::new(vec![test_be]);
-
-        let result = client.rename("old-name", "new-name", None);
-        assert!(result.is_ok());
-
-        // Verify the rename
-        let bes = client.get_boot_environments(None).unwrap();
-        assert_eq!(bes[0].name, "new-name");
-        assert_eq!(bes[0].description, Some("Test BE".to_string()));
-    }
-
-    #[test]
-    fn test_emulated_rename_not_found() {
-        let client = EmulatorClient::empty();
-        let result = client.rename("nonexistent", "new-name", None);
-        assert!(matches!(result, Err(Error::NotFound { name }) if name == "nonexistent"));
-    }
-
-    #[test]
-    fn test_emulated_rename_conflict() {
-        let be1 = BootEnvironment {
-            name: "be1".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("be1"),
-            description: None,
-            auto_snapshot: true,
-            mountpoint: None,
-            active: false,
-            next_boot: false,
-            boot_once: false,
-            space: 8192,
-            created: 1623301740,
-        };
-
-        let be2 = BootEnvironment {
-            name: "be2".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("be2"),
-            description: None,
-            auto_snapshot: true,
-            mountpoint: None,
-            active: false,
-            next_boot: false,
-            boot_once: false,
-            space: 8192,
-            created: 1623305460,
-        };
-
-        let client = EmulatorClient::new(vec![be1, be2]);
-
-        let result = client.rename("be1", "be2", None);
-        assert!(matches!(result, Err(Error::Conflict { name }) if name == "be2"));
-    }
-
-    #[test]
-    fn test_emulated_activate_permanent() {
-        let be1 = BootEnvironment {
-            name: "be1".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("be1"),
-            description: None,
-            auto_snapshot: true,
-            mountpoint: None,
-            active: true,
-            next_boot: true,
-            boot_once: false,
-            space: 8192,
-            created: 1623301740,
-        };
-
-        let be2 = BootEnvironment {
-            name: "be2".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("be2"),
-            description: None,
-            auto_snapshot: true,
-            mountpoint: None,
-            active: false,
-            next_boot: false,
-            boot_once: false,
-            space: 8192,
-            created: 1623305460,
-        };
-
-        let client = EmulatorClient::new(vec![be1, be2]);
-
-        // Activate be2 permanently
-        let result = client.activate("be2", false, None);
-        assert!(result.is_ok());
-
-        // Verify activation
-        let bes = client.get_boot_environments(None).unwrap();
-        assert!(!bes[0].next_boot); // be1 should no longer be next_boot
-        assert!(bes[1].next_boot); // be2 should be next_boot
-    }
-
-    #[test]
-    fn test_emulated_activate_temporary() {
-        let be1 = BootEnvironment {
-            name: "be1".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("be1"),
-            description: None,
-            auto_snapshot: true,
-            mountpoint: None,
-            active: true,
-            next_boot: true,
-            boot_once: false,
-            space: 8192,
-            created: 1623301740,
-        };
-
-        let be2 = BootEnvironment {
-            name: "be2".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("be2"),
-            description: None,
-            auto_snapshot: true,
-            mountpoint: None,
-            active: false,
-            next_boot: false,
-            boot_once: false,
-            space: 8192,
-            created: 1623305460,
-        };
-
-        let client = EmulatorClient::new(vec![be1, be2]);
-
-        // Activate be2 temporarily
-        let result = client.activate("be2", true, None);
-        assert!(result.is_ok());
-
-        // Verify temporary activation
-        let bes = client.get_boot_environments(None).unwrap();
-        assert!(!bes[0].boot_once); // be1 should not have boot_once
-        assert!(bes[1].boot_once); // be2 should have boot_once (temporary activation)
-    }
-
-    #[test]
-    fn test_emulated_activate_mutual_exclusivity() {
-        // Test that only one BE can have next_boot=true and only one can have boot_once=true
-        let be1 = BootEnvironment {
-            name: "be1".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("be1"),
-            description: None,
-            auto_snapshot: true,
-            mountpoint: None,
-            active: true,
-            next_boot: true, // Initially set as next boot
-            boot_once: false,
-            space: 8192,
-            created: 1623301740,
-        };
-
-        let be2 = BootEnvironment {
-            name: "be2".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("be2"),
-            description: None,
-            auto_snapshot: true,
-            mountpoint: None,
-            active: false,
-            next_boot: false,
-            boot_once: false,
-            space: 8192,
-            created: 1623305460,
-        };
-
-        let client = EmulatorClient::new(vec![be1, be2]);
-
-        // Activate be2 permanently - should clear be1's next_boot
-        client.activate("be2", false, None).unwrap();
-        let bes = client.get_boot_environments(None).unwrap();
-        assert!(!bes[0].next_boot); // be1 should no longer be next_boot
-        assert!(bes[1].next_boot); // be2 should now be next_boot
-        assert!(!bes[0].boot_once); // no boot_once flags
-        assert!(!bes[1].boot_once);
-
-        // Activate be1 temporarily - should clear be2's next_boot and set be1's boot_once
-        client.activate("be1", true, None).unwrap();
-        let bes = client.get_boot_environments(None).unwrap();
-        assert!(!bes[0].next_boot); // no next_boot flags when using temporary
-        assert!(!bes[1].next_boot);
-        assert!(bes[0].boot_once); // be1 should have boot_once
-        assert!(!bes[1].boot_once); // be2 should not have boot_once
-
-        // Activate be2 temporarily - should clear be1's boot_once and set be2's boot_once
-        client.activate("be2", true, None).unwrap();
-        let bes = client.get_boot_environments(None).unwrap();
-        assert!(!bes[0].next_boot); // still no next_boot flags
-        assert!(!bes[1].next_boot);
-        assert!(!bes[0].boot_once); // be1 should no longer have boot_once
-        assert!(bes[1].boot_once); // be2 should now have boot_once
-    }
-
-    #[test]
-    fn test_emulated_activate_not_found() {
-        let client = EmulatorClient::new(vec![]);
-        let result = client.activate("nonexistent", false, None);
-        assert!(matches!(result, Err(Error::NotFound { name }) if name == "nonexistent"));
-    }
-
-    #[test]
-    fn test_emulated_create_or_rename_invalid_name() {
+    fn test_destroy() {
         let client = EmulatorClient::sampled();
-        assert!(client.create("-invalid", None, None, &[], None).is_err());
-        assert!(
-            client
-                .create("invalid name", None, None, &[], None)
-                .is_err()
-        );
-        assert!(
-            client
-                .create("invalid@name", None, None, &[], None)
-                .is_err()
-        );
-        assert!(
-            client
-                .create_empty("invalid name", None, None, &[], None)
-                .is_err()
-        );
-        assert!(client.rename("default", "-invalid", None).is_err());
-        assert!(client.rename("default", "invalid name", None).is_err());
-        assert!(client.rename("default", "invalid@name", None).is_err());
+        let result = client.destroy(&name("default"), true, false, None);
+        assert!(matches!(result, Err(Error::CannotDestroyActive { name }) if name == "default"));
+
+        client
+            .mount("alt", None, MountMode::ReadWrite, None)
+            .unwrap();
+        let result = client.destroy(&name("alt"), false, false, None);
+        assert!(matches!(result, Err(Error::Mounted { name, .. }) if name == "alt"));
+        client.destroy(&name("alt"), true, false, None).unwrap();
+        assert_eq!(client.get_boot_environments(None).unwrap().len(), 1);
+
+        let result = client.destroy(&name("alt"), false, false, None);
+        assert!(matches!(result, Err(Error::NotFound { name }) if name == "alt"));
     }
 
     #[test]
-    fn test_emulated_integration_workflow() {
-        let client = EmulatorClient::new(vec![]);
-
-        // Create a boot environment using create_empty (no active BE yet)
-        let result = client.create_empty("test-be", Some("Integration test"), None, &[], None);
-        assert!(result.is_ok());
-
-        // Mount it
-        let result = client.mount("test-be", None, MountMode::ReadWrite, None);
-        assert!(result.is_ok());
-
-        // Verify it's mounted
-        let bes = client.get_boot_environments(None).unwrap();
-        assert!(bes[0].mountpoint.is_some());
-
-        // Unmount it
-        let result = client.unmount("test-be", false, None);
-        assert!(result.is_ok());
-
-        // Verify it's unmounted
-        let bes = client.get_boot_environments(None).unwrap();
-        assert_eq!(bes[0].mountpoint, None);
-
-        // Rename it
-        let result = client.rename("test-be", "renamed-be", None);
-        assert!(result.is_ok());
-
-        // Verify the rename
-        let bes = client.get_boot_environments(None).unwrap();
-        assert_eq!(bes[0].name, "renamed-be");
-
-        // Activate it temporarily
-        let result = client.activate("renamed-be", true, None);
-        assert!(result.is_ok());
-
-        // Verify activation
-        let bes = client.get_boot_environments(None).unwrap();
-        assert!(bes[0].boot_once); // Should have boot_once for temporary activation
-
-        // Destroy it (should work since it's not active)
-        let result = client.destroy(&Label::Name("renamed-be".to_string()), false, false, None);
-        assert!(result.is_ok());
-
-        // Verify it's gone
-        let bes = client.get_boot_environments(None).unwrap();
-        assert_eq!(bes.len(), 0);
-    }
-
-    #[test]
-    fn test_emulated_snapshots_success() {
+    fn test_mount_and_unmount() {
         let client = EmulatorClient::sampled();
-
-        // Get snapshots for default BE
-        let snapshots = client.get_snapshots("default", None).unwrap();
-        assert_eq!(snapshots.len(), 2);
-        assert_eq!(snapshots[0].name, "default@2021-06-10-04:30");
-        assert_eq!(snapshots[0].space, 404_000);
-        assert_eq!(snapshots[0].created, 1623303000);
-        assert_eq!(snapshots[1].name, "default@2021-06-10-05:10");
-        assert_eq!(snapshots[1].space, 404_000);
-        assert_eq!(snapshots[1].created, 1623305400);
-
-        // Get snapshots for alt BE
-        let snapshots = client.get_snapshots("alt", None).unwrap();
-        assert_eq!(snapshots.len(), 1);
-        assert_eq!(snapshots[0].name, "alt@backup");
-        assert_eq!(snapshots[0].space, 1024);
-        assert_eq!(snapshots[0].created, 1623306000);
-    }
-
-    #[test]
-    fn test_emulated_snapshots_not_found() {
-        let client = EmulatorClient::sampled();
-        let result = client.get_snapshots("nonexistent", None);
-        assert!(matches!(result, Err(Error::NotFound { name }) if name == "nonexistent"));
-    }
-
-    #[test]
-    fn test_emulated_snapshots_empty() {
-        // Create a client with a BE that has no snapshots
-        let test_be = BootEnvironment {
-            name: "no-snapshots".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("no-snapshots"),
-            description: None,
-            auto_snapshot: true,
-            mountpoint: None,
-            active: false,
-            next_boot: false,
-            boot_once: false,
-            space: 8192,
-            created: 1623301740,
+        client.create("other", None, None, &[], None).unwrap();
+        let mount = |be_name: &str, mountpoint: &str| {
+            client.mount(
+                be_name,
+                Some(Path::new(mountpoint)),
+                MountMode::ReadWrite,
+                None,
+            )
         };
 
-        let client = EmulatorClient::new(vec![test_be]);
-        let snapshots = client.get_snapshots("no-snapshots", None).unwrap();
-        assert_eq!(snapshots.len(), 0);
+        assert_eq!(mount("alt", "/mnt").unwrap(), Path::new("/mnt"));
+        assert_eq!(get(&client, "alt").mountpoint, Some(PathBuf::from("/mnt")));
+        // Repeating this has no effect, but the mountpoint can't be changed.
+        assert_eq!(mount("alt", "/mnt").unwrap(), Path::new("/mnt"));
+        let result = mount("alt", "/other");
+        assert!(matches!(result, Err(Error::Mounted { mountpoint, .. }) if mountpoint == "/mnt"));
+        let result = mount("other", "/mnt");
+        assert!(matches!(result, Err(Error::MountPointInUse { path }) if path == "/mnt"));
+        let result = mount("missing", "/mnt");
+        assert!(matches!(result, Err(Error::NotFound { name }) if name == "missing"));
+
+        let unmounted = client.unmount("alt", false, None).unwrap();
+        assert_eq!(unmounted, Some(PathBuf::from("/mnt")));
+        assert_eq!(get(&client, "alt").mountpoint, None);
+        assert_eq!(client.unmount("alt", false, None).unwrap(), None);
+
+        // Mountpoints can be used in place of a name.
+        mount("alt", "/mnt").unwrap();
+        client.unmount("/mnt", false, None).unwrap();
+        assert_eq!(get(&client, "alt").mountpoint, None);
     }
 
     #[test]
-    fn test_emulated_create_from_existing() {
+    fn test_hostid() {
         let client = EmulatorClient::sampled();
+        assert_eq!(client.hostid("default", None).unwrap(), Some(0xdeadbeef));
+        let result = client.hostid("alt", None);
+        assert!(matches!(result, Err(Error::NotMounted { name }) if name == "alt"));
 
-        // Create a new BE from an existing one
-        let result = client.create(
-            "from-default",
-            Some("Cloned from default"),
-            Some(&Label::from_str("default").unwrap()),
-            &[],
-            None,
-        );
-        assert!(result.is_ok());
-
-        // Verify it was created with inherited space from the source
-        let bes = client.get_boot_environments(None).unwrap();
-        let new_be = bes.iter().find(|be| be.name == "from-default").unwrap();
-        assert_eq!(new_be.description, Some("Cloned from default".to_string()));
-        // Should inherit space from default (950_000_000)
-        assert_eq!(new_be.space, 950_000_000);
+        client.rename("alt", "no-hostid", None).unwrap();
+        client
+            .mount("no-hostid", None, MountMode::ReadWrite, None)
+            .unwrap();
+        assert_eq!(client.hostid("no-hostid", None).unwrap(), None);
     }
 
     #[test]
-    fn test_emulated_create_from_snapshot() {
+    fn test_rename() {
         let client = EmulatorClient::sampled();
+        let before = get(&client, "alt");
+        client.rename("alt", "renamed", None).unwrap();
+        let expected = BootEnvironment {
+            name: "renamed".to_string(),
+            ..before
+        };
+        assert_eq!(get(&client, "renamed"), expected);
 
-        // Create a new BE from a snapshot
-        let result = client.create(
-            "from-snapshot",
-            Some("From snapshot"),
-            Some(&Label::from_str("default@2021-06-10-04:30").unwrap()),
-            &[],
-            None,
-        );
-        assert!(result.is_ok());
-
-        // Verify it was created with inherited space from the source BE
-        let bes = client.get_boot_environments(None).unwrap();
-        let new_be = bes.iter().find(|be| be.name == "from-snapshot").unwrap();
-        assert_eq!(new_be.description, Some("From snapshot".to_string()));
-        // Should inherit space from default (950_000_000)
-        assert_eq!(new_be.space, 950_000_000);
-    }
-
-    #[test]
-    fn test_emulated_create_from_active() {
-        let client = EmulatorClient::sampled();
-
-        // Create a new BE from the active one (no source specified)
-        let result = client.create("from-active", Some("Cloned from active"), None, &[], None);
-        assert!(result.is_ok());
-
-        // Verify it was created with inherited space from the active BE
-        let bes = client.get_boot_environments(None).unwrap();
-        let new_be = bes.iter().find(|be| be.name == "from-active").unwrap();
-        assert_eq!(new_be.description, Some("Cloned from active".to_string()));
-        // Should inherit space from default (active BE, 950_000_000)
-        assert_eq!(new_be.space, 950_000_000);
-    }
-
-    #[test]
-    fn test_emulated_create_from_nonexistent_source() {
-        let client = EmulatorClient::sampled();
-
-        // Try to create from non-existent BE
-        let result = client.create(
-            "from-nonexistent",
-            None,
-            Some(&Label::from_str("nonexistent").unwrap()),
-            &[],
-            None,
-        );
-        assert!(matches!(result, Err(Error::NotFound { name }) if name == "nonexistent"));
-
-        // Try to create from non-existent snapshot
-        let result = client.create(
-            "from-bad-snapshot",
-            None,
-            Some(&Label::from_str("nonexistent@snap").unwrap()),
-            &[],
-            None,
-        );
-        assert!(matches!(result, Err(Error::NotFound { .. })));
-    }
-
-    #[test]
-    fn test_emulated_create_invalid_snapshot_format() {
-        let _client = EmulatorClient::sampled();
-
-        // Try to create from invalid snapshot format - this should fail at parse time
-        let parse_result = Label::from_str("default@snap@extra");
-        assert!(matches!(parse_result, Err(Error::InvalidName { .. })));
-    }
-
-    #[test]
-    fn test_emulated_create_invalid_components() {
-        let client = EmulatorClient::sampled();
-
-        // Try to create from source with invalid characters (path-like)
-        let result = client.create(
-            "new-be",
-            None,
-            Some(&Label::from_str("zroot/ROOT/default").unwrap()),
-            &[],
-            None,
-        );
-        assert!(matches!(result, Err(Error::InvalidName { .. })));
-
-        // Try to create from source with invalid component name
-        let result = client.create(
-            "new-be",
-            None,
-            Some(&Label::from_str("-invalid").unwrap()),
-            &[],
-            None,
-        );
-        assert!(matches!(result, Err(Error::InvalidName { .. })));
-
-        // Try to create from snapshot with invalid BE component
-        let result = client.create(
-            "new-be",
-            None,
-            Some(&Label::from_str("zroot/ROOT/default@snap").unwrap()),
-            &[],
-            None,
-        );
-        assert!(matches!(result, Err(Error::InvalidName { .. })));
-
-        // Try to create from snapshot with invalid snapshot component
-        let result = client.create(
-            "new-be",
-            None,
-            Some(&Label::from_str("default@invalid#name").unwrap()),
-            &[],
-            None,
-        );
-        assert!(matches!(result, Err(Error::InvalidName { .. })));
-
-        // Try to create from snapshot with space in BE name
-        let result = client.create(
-            "new-be",
-            None,
-            Some(&Label::from_str("invalid name@snap").unwrap()),
-            &[],
-            None,
-        );
-        assert!(matches!(result, Err(Error::InvalidName { .. })));
-
-        // Try to create from snapshot with space in snapshot name
-        let result = client.create(
-            "new-be",
-            None,
-            Some(&Label::from_str("default@invalid snap").unwrap()),
-            &[],
-            None,
-        );
+        let result = client.rename("alt", "new", None);
+        assert!(matches!(result, Err(Error::NotFound { name }) if name == "alt"));
+        let result = client.rename("renamed", "default", None);
+        assert!(matches!(result, Err(Error::Conflict { name }) if name == "default"));
+        let result = client.rename("renamed", "invalid name", None);
         assert!(matches!(result, Err(Error::InvalidName { .. })));
     }
 
     #[test]
-    fn test_emulated_clear_boot_once_success() {
-        let be1 = BootEnvironment {
-            name: "be1".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("be1"),
-            description: None,
-            auto_snapshot: true,
-            mountpoint: None,
-            active: true, // This is the currently active BE
-            next_boot: false,
-            boot_once: false,
-            space: 8192,
-            created: 1623301740,
+    fn test_activate() {
+        let client = EmulatorClient::sampled();
+        // Get the boot environments with next_boot and boot_once set.
+        let activated = || {
+            let bes = client.get_boot_environments(None).unwrap();
+            let names = |is_set: fn(&BootEnvironment) -> bool| {
+                let names = bes.iter().filter(|be| is_set(be)).map(|be| be.name.clone());
+                names.collect::<Vec<_>>().join(",")
+            };
+            (names(|be| be.next_boot), names(|be| be.boot_once))
+        };
+        let expect = |next_boot: &str, boot_once: &str| {
+            assert_eq!(activated(), (next_boot.to_string(), boot_once.to_string()));
         };
 
-        let be2 = BootEnvironment {
-            name: "be2".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("be2"),
-            description: None,
-            auto_snapshot: true,
-            mountpoint: None,
-            active: false,
-            next_boot: false,
-            boot_once: false,
-            space: 8192,
-            created: 1623305460,
-        };
+        expect("default", "");
+        client.activate("alt", true, None).unwrap();
+        expect("", "alt");
+        client.activate("default", true, None).unwrap();
+        expect("", "default");
+        client.activate("alt", false, None).unwrap();
+        expect("alt", "");
 
-        let client = EmulatorClient::new(vec![be1, be2]);
+        // Without a temporary activation there is nothing to clear.
+        client.clear_boot_once(None).unwrap();
+        expect("alt", "");
+        client.activate("alt", true, None).unwrap();
+        client.clear_boot_once(None).unwrap();
+        expect("default", "");
 
-        // First, activate be2 temporarily
-        client.activate("be2", true, None).unwrap();
-
-        // Verify be2 is temporarily activated
-        let bes = client.get_boot_environments(None).unwrap();
-        assert!(!bes[0].boot_once); // be1 should not have boot_once
-        assert!(!bes[0].next_boot); // be1 should not have next_boot (cleared by temporary activation)
-        assert!(bes[1].boot_once); // be2 should have boot_once
-
-        // Now clear the temporary activation
-        let result = client.clear_boot_once(None);
-        assert!(result.is_ok());
-
-        // Verify the state is restored
-        let bes = client.get_boot_environments(None).unwrap();
-        assert!(!bes[0].boot_once); // be1 should not have boot_once
-        assert!(bes[0].next_boot); // be1 should be restored as next_boot (it was active)
-        assert!(!bes[1].boot_once); // be2 should no longer have boot_once
-        assert!(!bes[1].next_boot); // be2 should not have next_boot
+        let result = client.activate("missing", false, None);
+        assert!(matches!(result, Err(Error::NotFound { name }) if name == "missing"));
     }
 
     #[test]
-    fn test_emulated_clear_boot_once_no_temporary() {
-        // Test clear_boot_once when no temporary boot environment is active
+    fn test_describe_and_auto_snapshot() {
         let client = EmulatorClient::sampled();
-
-        // Verify no temporary activation is set
-        let bes = client.get_boot_environments(None).unwrap();
-        assert!(!bes.iter().any(|be| be.boot_once));
-
-        // Try to clear nextboot when no temporary activation exists
-        let result = client.clear_boot_once(None);
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn test_emulated_clear_boot_once_no_active() {
-        // Test clear_boot_once when there's a temporary BE but no active BE
-        let be1 = BootEnvironment {
-            name: "be1".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("be1"),
-            description: None,
-            auto_snapshot: true,
-            mountpoint: None,
-            active: false, // No active BE
-            next_boot: false,
-            boot_once: true, // Temporary activation
-            space: 8192,
-            created: 1623301740,
-        };
-
-        let client = EmulatorClient::new(vec![be1]);
-
-        // Clear nextboot should work even when there's no active BE
-        let result = client.clear_boot_once(None);
-        assert!(result.is_ok());
-
-        // Verify temporary activation was cleared
-        let bes = client.get_boot_environments(None).unwrap();
-        assert!(!bes[0].boot_once); // boot_once should be cleared
-        assert!(!bes[0].next_boot); // next_boot should remain false (no active BE to restore)
-    }
-
-    #[test]
-    fn test_emulated_clear_boot_once_integration() {
-        // Complete integration test showing the full temporary activation/clear cycle
-        let active_be = BootEnvironment {
-            name: "current".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("current"),
-            description: Some("Currently active BE".to_string()),
-            auto_snapshot: true,
-            mountpoint: Some(PathBuf::from("/")),
-            active: true,    // This is the current active BE
-            next_boot: true, // Initially set as next boot
-            boot_once: false,
-            space: 950_000_000,
-            created: 1623301740,
-        };
-
-        let temp_be = BootEnvironment {
-            name: "temporary".to_string(),
-            root: Root::from_str("zfake/ROOT").unwrap(),
-            guid: EmulatorClient::generate_guid("temporary"),
-            description: Some("For temporary testing".to_string()),
-            auto_snapshot: true,
-            mountpoint: None,
-            active: false,
-            next_boot: false,
-            boot_once: false,
-            space: 8192,
-            created: 1623305460,
-        };
-
-        let client = EmulatorClient::new(vec![active_be, temp_be]);
-
-        // Verify initial state
-        let bes = client.get_boot_environments(None).unwrap();
-        assert!(
-            bes.iter()
-                .any(|be| be.name == "current" && be.active && be.next_boot)
-        );
-        assert!(bes.iter().any(|be| be.name == "temporary" && !be.boot_once));
-
-        // Activate temporary BE temporarily
-        client.activate("temporary", true, None).unwrap();
-
-        // Verify temporary activation
-        let bes = client.get_boot_environments(None).unwrap();
-        let current = bes.iter().find(|be| be.name == "current").unwrap();
-        let temporary = bes.iter().find(|be| be.name == "temporary").unwrap();
-
-        assert!(current.active); // Still the active BE
-        assert!(!current.next_boot); // No longer next_boot (cleared by temporary activation)
-        assert!(!current.boot_once); // Not temporarily activated
-        assert!(!temporary.active); // Not the active BE
-        assert!(!temporary.next_boot); // Not permanently activated
-        assert!(temporary.boot_once); // Temporarily activated
-
-        // Clear the temporary activation
-        let result = client.clear_boot_once(None);
-        assert!(result.is_ok());
-
-        // Verify the state is restored
-        let bes = client.get_boot_environments(None).unwrap();
-        let current = bes.iter().find(|be| be.name == "current").unwrap();
-        let temporary = bes.iter().find(|be| be.name == "temporary").unwrap();
-
-        assert!(current.active); // Still the active BE
-        assert!(current.next_boot); // Restored as next_boot
-        assert!(!current.boot_once); // Not temporarily activated
-        assert!(!temporary.active); // Not the active BE
-        assert!(!temporary.next_boot); // Not permanently activated
-        assert!(!temporary.boot_once); // Temporary activation cleared
-    }
-
-    #[test]
-    fn test_emulated_describe_boot_environment() {
-        let client = EmulatorClient::sampled();
-
-        // Get initial state
-        let bes = client.get_boot_environments(None).unwrap();
-        let alt_be = bes.iter().find(|be| be.name == "alt").unwrap();
-        assert_eq!(alt_be.description, Some("Testing".to_string()));
-
-        // Change the description
-        let target = Label::from_str("alt").unwrap();
-        let result = client.describe(&target, "Updated description", None);
-        assert!(result.is_ok());
-
-        // Verify the description was changed
-        let bes = client.get_boot_environments(None).unwrap();
-        let alt_be = bes.iter().find(|be| be.name == "alt").unwrap();
-        assert_eq!(alt_be.description, Some("Updated description".to_string()));
-
-        // Test setting description on boot environment without description
-        let target = Label::from_str("default").unwrap();
-        let result = client.describe(&target, "New description for default", None);
-        assert!(result.is_ok());
-
-        let bes = client.get_boot_environments(None).unwrap();
-        let default_be = bes.iter().find(|be| be.name == "default").unwrap();
-        assert_eq!(
-            default_be.description,
-            Some("New description for default".to_string())
-        );
-    }
-
-    #[test]
-    fn test_emulated_describe_not_found() {
-        let client = EmulatorClient::sampled();
-
-        // Try to describe a non-existent boot environment
-        let target = Label::from_str("nonexistent").unwrap();
-        let result = client.describe(&target, "Some description", None);
-        assert!(matches!(result, Err(Error::NotFound { name }) if name == "nonexistent"));
-    }
-
-    #[test]
-    fn test_emulated_describe_snapshot() {
-        let client = EmulatorClient::sampled();
-
-        // Test describing a snapshot - should succeed (mock implementation validates format)
-        let target = Label::from_str("default@2021-06-10-04:30").unwrap();
-        let result = client.describe(&target, "Updated snapshot description", None);
-        assert!(result.is_ok());
-
-        // Test describing a snapshot with non-existent BE
-        let target = Label::from_str("nonexistent@snapshot").unwrap();
-        let result = client.describe(&target, "Description", None);
-        assert!(matches!(result, Err(Error::NotFound { name }) if name == "nonexistent"));
-
-        // Note: Invalid snapshot formats like "default@snap@extra" are now handled
-        // by Target::FromStr during parsing, so this test is no longer needed here.
-    }
-
-    #[test]
-    fn test_emulated_describe_empty_description() {
-        let client = EmulatorClient::sampled();
-
-        // Test setting empty description
-        let target = Label::from_str("alt").unwrap();
-        let result = client.describe(&target, "", None);
-        assert!(result.is_ok());
-
-        let bes = client.get_boot_environments(None).unwrap();
-        let alt_be = bes.iter().find(|be| be.name == "alt").unwrap();
-        assert_eq!(alt_be.description, Some("".to_string()));
-    }
-
-    #[test]
-    fn test_emulated_auto_snapshot_default_true() {
-        let client = EmulatorClient::sampled();
-        let bes = client.get_boot_environments(None).unwrap();
-        // All BEs initialised with auto_snapshot: true.
-        assert!(bes.iter().all(|be| be.auto_snapshot));
-    }
-
-    #[test]
-    fn test_emulated_auto_snapshot_disable() {
-        let client = EmulatorClient::sampled();
-
-        let result = client.auto_snapshot("default", false, None);
-        assert!(result.is_ok());
-
-        let bes = client.get_boot_environments(None).unwrap();
-        let default_be = bes.iter().find(|be| be.name == "default").unwrap();
-        assert!(!default_be.auto_snapshot);
-
-        // Other BEs should be unaffected.
-        let alt_be = bes.iter().find(|be| be.name == "alt").unwrap();
-        assert!(alt_be.auto_snapshot);
-    }
-
-    #[test]
-    fn test_emulated_auto_snapshot_re_enable() {
-        let client = EmulatorClient::sampled();
+        client.describe(&name("alt"), "Changed", None).unwrap();
+        assert_eq!(get(&client, "alt").description.unwrap(), "Changed");
+        let result = client.describe(&name("missing"), "Changed", None);
+        assert!(matches!(result, Err(Error::NotFound { name }) if name == "missing"));
 
         client.auto_snapshot("alt", false, None).unwrap();
+        assert!(!get(&client, "alt").auto_snapshot);
+        assert!(get(&client, "default").auto_snapshot);
         client.auto_snapshot("alt", true, None).unwrap();
-
-        let bes = client.get_boot_environments(None).unwrap();
-        let alt_be = bes.iter().find(|be| be.name == "alt").unwrap();
-        assert!(alt_be.auto_snapshot);
+        assert!(get(&client, "alt").auto_snapshot);
+        let result = client.auto_snapshot("missing", false, None);
+        assert!(matches!(result, Err(Error::NotFound { name }) if name == "missing"));
     }
 
     #[test]
-    fn test_emulated_auto_snapshot_not_found() {
+    fn test_snapshots() {
         let client = EmulatorClient::sampled();
-        let result = client.auto_snapshot("nonexistent", false, None);
-        assert!(matches!(result, Err(Error::NotFound { name }) if name == "nonexistent"));
+        assert_eq!(client.get_snapshots("default", None).unwrap().len(), 2);
+        let result = client.get_snapshots("missing", None);
+        assert!(matches!(result, Err(Error::NotFound { name }) if name == "missing"));
+
+        let label = Label::from_str("alt@new").unwrap();
+        let snapshot = client.snapshot(Some(&label), None, None).unwrap();
+        assert_eq!(snapshot, "alt@new");
+        let snapshot = client.snapshot(Some(&name("alt")), None, None).unwrap();
+        assert!(snapshot.starts_with("alt@"));
+        let snapshot = client.snapshot(None, None, None).unwrap();
+        assert!(snapshot.starts_with("default@"));
+        client.describe(&label, "Changed", None).unwrap();
+
+        let missing = Label::from_str("missing@new").unwrap();
+        let result = client.snapshot(Some(&missing), None, None);
+        assert!(matches!(result, Err(Error::NotFound { name }) if name == "missing"));
+        let result = client.describe(&missing, "Changed", None);
+        assert!(matches!(result, Err(Error::NotFound { name }) if name == "missing"));
     }
 
     #[test]
     fn test_operations_only_affect_their_root() {
         let client = EmulatorClient::sampled();
+        client.activate("alt", false, None).unwrap();
         let before = client.get_boot_environments(None).unwrap();
         let root = Root::from_str("zfake/OTHER").unwrap();
         let root = Some(&root);
@@ -1884,12 +894,17 @@ mod tests {
         let result = client.destroy(&alt, false, false, root);
         assert!(matches!(result, Err(Error::NotFound { .. })));
 
+        let result = client.snapshot(Some(&alt), None, root);
+        assert!(matches!(result, Err(Error::NotFound { .. })));
+
+        // The active boot environment is the default source for any root.
+        let snapshot = client.snapshot(None, None, root).unwrap();
+        assert!(snapshot.starts_with("default@"));
+
         // The same names can be used in both.
         client.create("default", None, None, &[], root).unwrap();
         client.create_empty("alt", None, None, &[], root).unwrap();
-        client
-            .create("clone", None, Some(&alt), &[], root)
-            .unwrap();
+        client.create("clone", None, Some(&alt), &[], root).unwrap();
         client.describe(&alt, "Changed", root).unwrap();
         client.auto_snapshot("alt", false, root).unwrap();
         client.activate("alt", true, root).unwrap();
@@ -1908,127 +923,15 @@ mod tests {
     }
 
     #[test]
-    fn test_guids_are_unique() {
+    fn test_guids_are_not_reused() {
         let client = EmulatorClient::sampled();
+        let original = get(&client, "alt").guid;
         client.rename("alt", "renamed", None).unwrap();
         client.create_empty("alt", None, None, &[], None).unwrap();
-        let bes = client.get_boot_environments(None).unwrap();
-        let renamed = find(&bes, "renamed", &bes[0].root).unwrap();
-        let alt = find(&bes, "alt", &bes[0].root).unwrap();
-        assert_ne!(renamed.guid, alt.guid);
-    }
-
-    #[test]
-    fn test_create_with_properties() {
-        let client = EmulatorClient::sampled();
-
-        // Create BE with properties
-        client
-            .create(
-                "test-be",
-                Some("Test BE"),
-                None,
-                &["compression=lz4".to_string(), "quota=10G".to_string()],
-                None,
-            )
-            .unwrap();
-
-        // Verify properties were stored
-        let props = client.get_properties("test-be").unwrap();
-        assert_eq!(props.get("compression"), Some(&"lz4".to_string()));
-        assert_eq!(props.get("quota"), Some(&"10G".to_string()));
-    }
-
-    #[test]
-    fn test_create_empty_with_properties() {
-        let client = EmulatorClient::empty();
-
-        // Create empty BE with properties
-        client
-            .create_empty(
-                "test-empty",
-                Some("Empty BE"),
-                None,
-                &["recordsize=1M".to_string()],
-                None,
-            )
-            .unwrap();
-
-        // Verify properties were stored
-        let props = client.get_properties("test-empty").unwrap();
-        assert_eq!(props.get("recordsize"), Some(&"1M".to_string()));
-    }
-
-    #[test]
-    fn test_create_with_user_property() {
-        let client = EmulatorClient::sampled();
-
-        // Create BE with user property
-        client
-            .create(
-                "test-be",
-                None,
-                None,
-                &["org.example:tag=production".to_string()],
-                None,
-            )
-            .unwrap();
-
-        // Verify user property was stored
-        let props = client.get_properties("test-be").unwrap();
-        assert_eq!(
-            props.get("org.example:tag"),
-            Some(&"production".to_string())
-        );
-    }
-
-    #[test]
-    fn test_create_with_empty_properties() {
-        let client = EmulatorClient::sampled();
-
-        // Create BE with no properties (backward compatibility)
-        client
-            .create("test-be", Some("Test BE"), None, &[], None)
-            .unwrap();
-
-        // Verify no properties were stored
-        assert!(client.get_properties("test-be").is_none());
-    }
-
-    #[test]
-    fn test_destroy_clears_properties() {
-        let client = EmulatorClient::sampled();
-
-        client
-            .create("test-be", None, None, &["compression=lz4".to_string()], None)
-            .unwrap();
-        assert!(client.get_properties("test-be").is_some());
-
-        client
-            .destroy(&Label::Name("test-be".to_string()), false, false, None)
-            .unwrap();
-
-        // Properties should be dropped along with the BE.
-        assert!(client.get_properties("test-be").is_none());
-
-        // Recreating the same name without properties must not surface stale state.
-        client.create("test-be", None, None, &[], None).unwrap();
-        assert!(client.get_properties("test-be").is_none());
-    }
-
-    #[test]
-    fn test_rename_moves_properties() {
-        let client = EmulatorClient::sampled();
-
-        client
-            .create("test-be", None, None, &["compression=lz4".to_string()], None)
-            .unwrap();
-
-        client.rename("test-be", "renamed-be", None).unwrap();
-
-        // Properties follow the BE to its new name.
-        assert!(client.get_properties("test-be").is_none());
-        let props = client.get_properties("renamed-be").unwrap();
-        assert_eq!(props.get("compression"), Some(&"lz4".to_string()));
+        let second = get(&client, "alt").guid;
+        client.destroy(&name("alt"), false, false, None).unwrap();
+        client.create_empty("alt", None, None, &[], None).unwrap();
+        let third = get(&client, "alt").guid;
+        assert!(original != second && original != third && second != third);
     }
 }

@@ -562,6 +562,22 @@ mod tests {
     }
 
     #[test]
+    fn test_label_parsing() {
+        let label: Label = "alt".parse().unwrap();
+        assert!(matches!(&label, Label::Name(name) if name == "alt"));
+        assert_eq!(label.to_string(), "alt");
+
+        let label: Label = "alt@backup".parse().unwrap();
+        assert!(matches!(&label, Label::Snapshot(name, snapshot)
+            if name == "alt" && snapshot == "backup"));
+        assert_eq!(label.to_string(), "alt@backup");
+
+        for invalid in ["", "@backup", "alt@", "alt@backup@extra"] {
+            assert!(invalid.parse::<Label>().is_err());
+        }
+    }
+
+    #[test]
     fn test_parse_property_valid() {
         // Basic property
         let (name, value) = parse_property("compression=lz4").unwrap();
