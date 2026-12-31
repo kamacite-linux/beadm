@@ -50,7 +50,11 @@ same installation) on a single system.
 *create* [*-a* | *-t*] [*-d* _desc_] [*-o* _property=value_]
 	\[*-e* _source_ | *--empty*] [*--use-os-release* _file_] _name_
 
-	Create a new boot environment.
+	Create a new boot environment by cloning a snapshot of an existing one. This
+	takes a new snapshot unless *-e* specifies one.
+
+	Only the boot environment's own dataset is cloned. Other datasets, such as a
+	separate _/home_, are not included.
 
 	*-a*
 		Activate the new boot environment after creating it.
@@ -245,13 +249,15 @@ columns:
 
 	- _N_: Active "now" (i.e. it is the current filesystem for _/_).
 	- _R_: Active on "reboot".
-	- _T_: Active on reboot temporarily.
+	- _T_: Active on reboot "temporarily", i.e. for the next boot only.
 
 *MOUNTPOINT*
 	The current mount point of the boot environment, if any.
 
 *SPACE*
-	The amount of space used by the boot environment.
+	The amount of space used by the boot environment or snapshot, from the ZFS
+	*used* property. For boot environments this includes their associated
+	snapshots. Snapshots show only the space that is unique to them.
 
 *CREATED*
 	The date and time when the boot environment was created.
@@ -273,38 +279,92 @@ Without the D-Bus service, *beadm* must be run as root to make changes.
 
 # EXAMPLES
 
-Create a new boot environment named "backup":
-	*beadm create backup*
+## Safe system upgrades
 
-Create and activate a new boot environment:
-	*beadm create -a new-system*
+Before upgrading, create a boot environment to fall back on from the one active
+now:
 
-List all boot environments:
-	*beadm list*
+	*beadm create -d "Before system upgrade" backup*
 
-List boot environments with snapshots:
-	*beadm list -s*
+Then upgrade the running system as usual. If all is well, the fallback can be
+destroyed later:
 
-Mount a boot environment to /mnt:
-	*beadm mount backup /mnt*
+	*beadm destroy backup*
 
-Activate a boot environment for the next boot only:
-	*beadm activate -t backup*
+This leaves behind the snapshot that the fallback was created from, which keeps
+using space. To find and destroy it as well:
 
-Destroy a boot environment:
-	*beadm destroy old-system*
+	*beadm list -s current*++
+*beadm destroy current@snapshot*
 
-Create a snapshot of the current boot environment:
-	*beadm snapshot*
+If all is _not_ well, one can activate the fallback, then reboot into it:
 
-Set a description for a boot environment:
-	*beadm describe backup "System backup before upgrade"*
+	*beadm activate backup*
 
-Set a description for a snapshot:
-	*beadm describe backup@pre-upgrade "Before kernel update"*
+If the system no longer boots, choose the fallback from the bootloader's menu
+first, then activate it after boot. It can also be handy to rename the boot
+environments in question:
 
-Roll back to a previous snapshot:
-	*beadm rollback current-be@yesterday*
+	*beadm rename current broken*++
+*beadm rename backup current*
+
+The broken boot environment is intact, so files can still be recovered (or
+manual attempts can be made to fix it) with *beadm mount*, which will mount it
+under _/run/be_ by default:
+
+	*beadm mount broken*
+
+To test the fixes, activate it temporarily:
+
+	*beadm activate -t broken*
+
+If the broken boot environment is no longer needed, unmount it (if it is still
+mounted) and destroy it. This requires *-s*, because the fallback was created
+from one of its snapshots:
+
+	*beadm unmount broken*++
+*beadm destroy -s broken*
+
+## Recovering from a snapshot
+
+If there is only a snapshot from before the problem, such as one taken by a
+package manager hook or standalone ZFS snapshotting tool, a new boot environment
+can be created from the snapshot:
+
+	*beadm list -s*++
+*beadm create -a -e current@snapshot recovered*
+
+Prefer creating new boot environments and rebooting into them to *beadm
+rollback*, which permanently discards all changes made since the snapshot.
+
+## Trying out risky changes
+
+Create a boot environment that is activated only for the next boot, then reboot
+into it and make the changes there:
+
+	*beadm create -t experiment*
+
+To keep the result, activate it permanently:
+
+	*beadm activate experiment*
+
+Otherwise, reboot again to return to the original boot environment and discard
+the experiment:
+
+	*beadm destroy -s experiment*
+
+## Describing boot environments
+
+It can be handy to include human-readable descriptions of boot environments or
+their snapshots to illuminate their origin or purpose. *beadm create* and *beadm
+snapshot* have a *-d* flag to attach a description; they are shown in *beadm
+list* output.
+
+To set a description for an existing boot environment or snapshot, use *beadm
+describe*:
+
+	*beadm describe ubuntu "Ubuntu LTS"*++
+*beadm describe ubuntu@pre-upgrade "Before system update"*
 
 # EXIT STATUS
 
