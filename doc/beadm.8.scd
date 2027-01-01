@@ -29,7 +29,7 @@ beadm - Boot Environment Administration
 provide a way to swap between multiple Linux installations (or versions of the
 same installation) on a single system.
 
-*beadm* also faciliates safe system updates and easy rollback if problems occur.
+*beadm* also facilitates safe system updates and easy rollback if problems occur.
 
 # COMMANDS
 
