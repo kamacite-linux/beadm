@@ -138,6 +138,8 @@ enum Commands {
         description: Option<String>,
     },
     /// Destroy an existing boot environment or snapshot.
+    ///
+    /// This is permanent and does not ask for confirmation.
     Destroy {
         /// The boot environment or snapshot (in the form 'name' or
         /// 'name@snapshot').
@@ -242,6 +244,10 @@ enum Commands {
         description: String,
     },
     /// Roll back a boot environment to an earlier snapshot.
+    ///
+    /// Any changes made since the snapshot are permanently lost. This does not
+    /// ask for confirmation. To keep them, use 'beadm create -e name@snapshot'
+    /// to create a new boot environment from the snapshot instead.
     Rollback {
         /// The boot environment and snapshot (in the form 'name snapshot' or
         /// 'name@snapshot').

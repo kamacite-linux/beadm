@@ -35,7 +35,8 @@ same installation) on a single system.
 
 *activate* { _name_ | *-t* _name_ | *-T* }
 
-	Mark a boot environment as the default root filesystem.
+	Mark a boot environment as the default root filesystem. This takes effect on
+	the next boot and does not change the running system.
 
 	_name_
 		The boot environment to activate.
@@ -92,7 +93,11 @@ same installation) on a single system.
 
 *destroy* [*-fs*] { _name_ | _name@snapshot_ }
 
-	Destroy an existing boot environment or snapshot.
+	Destroy an existing boot environment or snapshot. This is permanent and does
+	not ask for confirmation.
+
+	The active boot environment cannot be destroyed, nor can one that is activated
+	for the next boot.
 
 	_name_ | _name@snapshot_
 		The boot environment or snapshot to destroy. Snapshots that back other boot
@@ -185,6 +190,10 @@ same installation) on a single system.
 
 	Roll back a boot environment to an earlier snapshot. Without *-s* this must be
 	the most recent one.
+
+	Any changes made since the snapshot are permanently lost. This does not ask
+	for confirmation. To keep them, use *beadm create -e* _name@snapshot_ to create
+	a new boot environment from the snapshot instead.
 
 	_name_ _snapshot_ | _name@snapshot_
 		The boot environment snapshot to roll back to.
