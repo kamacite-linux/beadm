@@ -193,13 +193,6 @@ same installation) on a single system.
 		Destroy newer snapshots of the boot environment if needed. Snapshots that
 		back other boot environments cannot be destroyed.
 
-*hostid* _name_
-
-	Get the host ID from a boot environment.
-
-	_name_
-		The boot environment to query.
-
 *init* _pool_
 
 	Create the ZFS dataset layout for boot environments.
