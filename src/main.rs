@@ -155,6 +155,10 @@ enum Commands {
         destroy_snapshots: bool,
     },
     /// List boot environments.
+    ///
+    /// The ACTIVE column shows 'N' for the boot environment that is active now,
+    /// 'R' for the one that is active on reboot, and 'T' for one that is active
+    /// on reboot temporarily, i.e. for the next boot only.
     List {
         /// Include only this boot environment.
         #[arg(value_name = "name")]
