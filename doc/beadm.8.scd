@@ -295,7 +295,7 @@ Roll back to a previous snapshot:
 
 # SEE ALSO
 
-*zfs*(8), *zpool*(8)
+*zfs*(8), *zpool*(8), *zfsprops*(7)
 
 # HISTORY
 
