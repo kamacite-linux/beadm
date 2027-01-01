@@ -266,7 +266,7 @@ enum Commands {
     #[cfg(feature = "dbus")]
     Daemon {
         /// Run on the session bus instead of the system bus.
-        #[arg(long)]
+        #[arg(long, hide = true)]
         user: bool,
     },
     /// APT hook integration.
