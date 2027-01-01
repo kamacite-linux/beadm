@@ -250,6 +250,18 @@ columns:
 *DESCRIPTION*
 	The description of the boot environment, if any.
 
+# PRIVILEGES
+
+Listing boot environments does not require any special privileges. Most
+other commands do.
+
+When the D-Bus service is available, *beadm* will prompt the user to
+authenticate as an administrator via *polkit*(8). By default this is
+only possible from an active local session, so *beadm* must be run as
+root elsewhere, such as over SSH.
+
+Without the D-Bus service, *beadm* must be run as root to make changes.
+
 # EXAMPLES
 
 Create a new boot environment named "backup":
@@ -295,7 +307,7 @@ Roll back to a previous snapshot:
 
 # SEE ALSO
 
-*zfs*(8), *zpool*(8), *zfsprops*(7)
+*zfs*(8), *zpool*(8), *zfsprops*(7), *polkit*(8)
 
 # HISTORY
 
