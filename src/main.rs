@@ -21,7 +21,11 @@ mod dbus;
 mod hooks;
 
 #[derive(Parser)]
-#[command(version, about = "Boot Environment Administration")]
+#[command(
+    version,
+    about = "Boot Environment Administration",
+    after_help = "See 'man beadm' for more details and example workflows."
+)]
 struct Cli {
     /// Set the boot environment root
     ///
