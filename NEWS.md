@@ -41,6 +41,9 @@
 
 * Various improvements or clarifications in the man page and `--help` output.
 
+* Unmounting the active boot environment now fails, as documented, rather than
+  making it read-only.
+
 # beadm v0.2.3
 
 * The APT hook now respects a `ca.kamacite:auto-snapshot=false` property. This

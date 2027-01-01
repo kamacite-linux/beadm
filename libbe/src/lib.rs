@@ -34,6 +34,9 @@ pub enum Error {
     #[error("Cannot destroy active boot environment '{name}'")]
     CannotDestroyActive { name: String },
 
+    #[error("Cannot unmount active boot environment '{name}'")]
+    CannotUnmountActive { name: String },
+
     #[error("Boot environment '{name}' has snapshots and cannot be destroyed")]
     HasSnapshots { name: String },
 
@@ -104,6 +107,7 @@ impl From<Error> for zbus::fdo::Error {
             Error::Conflict { .. } => zbus::fdo::Error::ObjectPathInUse(err.to_string()),
             Error::MountPointInUse { .. } => zbus::fdo::Error::NotSupported(err.to_string()),
             Error::CannotDestroyActive { .. } => zbus::fdo::Error::NotSupported(err.to_string()),
+            Error::CannotUnmountActive { .. } => zbus::fdo::Error::NotSupported(err.to_string()),
             Error::HasSnapshots { .. } => zbus::fdo::Error::NotSupported(err.to_string()),
             Error::HasChildren { .. } => zbus::fdo::Error::NotSupported(err.to_string()),
             Error::SnapshotHeld { .. } => zbus::fdo::Error::NotSupported(err.to_string()),

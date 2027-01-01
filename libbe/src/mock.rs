@@ -346,6 +346,12 @@ impl Client for EmulatorClient {
             }
         };
 
+        if be.active {
+            return Err(Error::CannotUnmountActive {
+                name: be.name.clone(),
+            });
+        }
+
         // Get the mountpoint and unmount
         let mountpoint = be.mountpoint.clone();
         be.mountpoint = None;
@@ -763,6 +769,8 @@ mod tests {
         assert_eq!(unmounted, Some(PathBuf::from("/mnt")));
         assert_eq!(get(&client, "alt").mountpoint, None);
         assert_eq!(client.unmount("alt", false, None).unwrap(), None);
+        let result = client.unmount("default", true, None);
+        assert!(matches!(result, Err(Error::CannotUnmountActive { name }) if name == "default"));
 
         // Mountpoints can be used in place of a name.
         mount("alt", "/mnt").unwrap();

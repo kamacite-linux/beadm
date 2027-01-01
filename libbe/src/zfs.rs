@@ -359,6 +359,15 @@ impl Client for LibZfsClient {
         let lzh = LibHandle::get();
         let dataset = Dataset::boot_environment(&lzh, be_name, &be_path)?;
 
+        // The kernel handles unmounting the root filesystem by making it
+        // read-only, which appears to succeed, so we have to explicitly
+        // disallow this.
+        if get_rootfs()?.is_some_and(|rootfs| rootfs == be_path) {
+            return Err(Error::CannotUnmountActive {
+                name: be_name.to_string(),
+            });
+        }
+
         match dataset.get_mountpoint() {
             None => Ok(None), // Nothing to do.
             Some(mountpoint) => {
