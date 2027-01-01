@@ -300,7 +300,7 @@ enum ClientType {
     #[value(name = "libzfs")]
     LibZfs,
     /// Use a mock/emulator client (for testing).
-    #[value(name = "mock")]
+    #[value(name = "mock", hide = true)]
     Mock,
 }
 
