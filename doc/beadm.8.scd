@@ -61,8 +61,8 @@ same installation) on a single system.
 		Set a description for the new boot environment.
 
 	*-e* _source_
-		Create the new boot environment from this boot environment or snapshot,
-		rather than the active one.
+		Create the new boot environment from this boot environment or snapshot (in
+		the form _name_ or _name@snapshot_), rather than the active one.
 
 	*-o* _property=value_
 		Set additional ZFS properties for the new boot environment. May be specified

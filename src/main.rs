@@ -92,7 +92,8 @@ enum Commands {
         description: Option<String>,
 
         /// Create the new boot environment from this boot environment or
-        /// snapshot, rather than the active one.
+        /// snapshot (in the form 'name' or 'name@snapshot'), rather than the
+        /// active one.
         #[arg(short = 'e', value_name = "source", conflicts_with = "empty")]
         source: Option<Label>,
 
