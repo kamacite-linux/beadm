@@ -1555,6 +1555,11 @@ impl Zpool {
 
     /// Get a user property, if it is set.
     fn get_user_property(&self, prop: &str) -> Option<String> {
+        // Before ZFS 2.3, zpool_get_userprop() won't find anything unless the
+        // pool's properties are already loaded. We force a load by reading
+        // bootfs, which is a native property.
+        let _ = self.get_property(ffi::ZPOOL_PROP_BOOTFS);
+
         const PROP_BUF_SIZE: usize = 1024;
         let prop = CString::new(prop).unwrap();
         let mut buf = vec![0u8; PROP_BUF_SIZE];

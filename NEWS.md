@@ -44,6 +44,9 @@
 * Unmounting the active boot environment now fails, as documented, rather than
   making it read-only.
 
+* `beadm activate -T` and repeated `beadm activate -t` invocations now work
+  correctly on OpenZFS 2.2.
+
 # beadm v0.2.3
 
 * The APT hook now respects a `ca.kamacite:auto-snapshot=false` property. This

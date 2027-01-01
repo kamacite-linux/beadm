@@ -40,6 +40,8 @@ these tools to Linux, but it does have some notable differences in approach:
 
 ## Installation
 
+`beadm` requires OpenZFS 2.2 or later.
+
 The `beadm` binary can be built with Cargo, but the project requires Meson and
 `scdoc` for a real installation. The usual Meson workflow applies:
 
