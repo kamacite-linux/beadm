@@ -6,6 +6,14 @@ sources = files(
         'main.rs',
 )
 
+# Other files that affect the build.
+cargo_files = files(
+        '../Cargo.lock',
+        '../Cargo.toml',
+        '../libbe/Cargo.toml',
+        '../libbe/build.rs',
+)
+
 # Note: this is just for convenience and compatibility with cargo. This would
 # normally be in the build root instead.
 target_dir = meson.project_build_root() / 'target'
@@ -41,6 +49,7 @@ custom_target(
         'beadm',
         output : 'beadm',
         input : [sources, libbe_sources],
+        depend_files : cargo_files,
         build_by_default : true,
         console : true,
         # Note this is required until cargo stabilises --artifact-dir.
