@@ -39,6 +39,8 @@
 
 * D-Bus error messages are no longer printed twice.
 
+* Various improvements or clarifications in the man page and `--help` output.
+
 # beadm v0.2.3
 
 * The APT hook now respects a `ca.kamacite:auto-snapshot=false` property. This
