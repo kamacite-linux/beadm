@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+export CARGO_HOME="$BUILDDIR/cargo"
+
+if [ ! -e "$BUILDDIR/meson/build.ninja" ]; then
+        meson setup --prefix=/usr -Dapk-hook=enabled -Ddinit=enabled \
+                "$BUILDDIR/meson" "$SRCDIR"
+fi
+meson compile -C "$BUILDDIR/meson"
+meson install -C "$BUILDDIR/meson" --no-rebuild

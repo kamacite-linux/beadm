@@ -1,0 +1,11 @@
+# Run the integration tests, report the result to the host, and power off.
+type = scripted
+command = /usr/lib/beadm-tests-start
+logfile = /dev/console
+# The run.sh script has its own timeout.
+start-timeout = 0
+# Otherwise Dinit would wait for this to finish before shutting down.
+options: start-interruptible
+depends-on: login.target
+waits-for: dbus
+waits-for: polkitd

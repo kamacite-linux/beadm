@@ -28,12 +28,16 @@ mkosi downloads everything else, including QEMU.
 ```
 
 This uses Ubuntu 24.04 by default. Pass the name of another target to test a
-different version of ZFS:
+different version of ZFS or a different distribution:
 
-| Target     | Distribution | ZFS |
-|------------|--------------|-----|
-| `noble`    | Ubuntu 24.04 | 2.2 |
-| `resolute` | Ubuntu 26.04 | 2.4 |
+| Target     | Distribution  | ZFS | Notes            |
+|------------|---------------|-----|------------------|
+| `noble`    | Ubuntu 24.04  | 2.2 | systemd, APT     |
+| `resolute` | Ubuntu 26.04  | 2.4 | systemd, APT     |
+| `chimera`  | Chimera Linux | 2.4 | Dinit, APK, musl |
+
+[Chimera](https://chimera-linux.org) is a rolling release, so its packages can
+change at any time.
 
 Or, to test all of these with Meson:
 
@@ -53,6 +57,13 @@ Later runs reuse most of that work.
 profile in `mkosi.profiles/`, which can add its own settings, scripts, and files.
 Ubuntu releases also share the contents of `ubuntu/`.
 
+mkosi doesn't support Chimera, or guests without systemd, so that profile:
+
+- Installs packages itself, in `mkosi.prepare` and `mkosi.prepare.chroot`.
+- Has its own `/init` that loads the drivers for the console before starting
+  Dinit, which an initramfs would normally do.
+- Reports the result of the tests to mkosi using `beadm-tests-start`.
+
 ## Writing tests
 
 Each `cases/test-*.sh` script is a separate test that runs on every target. Tests
@@ -68,7 +79,7 @@ afterwards, and has helpers for common tasks:
   also use it.
 - `assert_refused` checks that a command fails with the right error, and that it
   doesn't change anything.
-- `run_service` runs a service and waits for it to finish.
+- `run_service` runs a service using systemd or Dinit.
 
 Where possible, check results using `zfs` and `zpool` rather than `beadm`
 itself. Output is only shown for tests that fail.

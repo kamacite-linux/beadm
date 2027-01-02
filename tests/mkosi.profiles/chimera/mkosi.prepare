@@ -1,0 +1,17 @@
+#!/bin/sh
+# Start from Chimera's bootstrap tarball.
+set -eu
+
+date=20261103
+sha256=acbeed8fda8409551cf9ad835a79488140d387482d7cd00436e51d8902895a25
+
+if [ "$1" != final ]; then
+        exit 0
+fi
+
+tarball=$(mktemp)
+trap 'rm -f "$tarball"' EXIT
+curl -fsSL --retry 3 -o "$tarball" \
+        "https://repo.chimera-linux.org/live/$date/chimera-linux-x86_64-ROOTFS-$date-bootstrap.tar.gz"
+echo "$sha256  $tarball" | sha256sum --check --quiet
+tar -xz --no-same-owner -C "$BUILDROOT" -f "$tarball"

@@ -81,13 +81,24 @@ active_beadm() {
 
 # Start a service that runs once, and wait for it to finish.
 run_service() {
-        systemctl start "$1.service"
-        systemctl stop "$1.service"
+        if command -v systemctl >/dev/null; then
+                systemctl start "$1.service"
+                systemctl stop "$1.service"
+        else
+                dinitctl start "$1"
+                dinitctl stop "$1"
+        fi
 }
 
 # Stop the D-Bus service, if it is running.
 stop_daemon() {
-        systemctl stop beadm.service
+        if command -v systemctl >/dev/null; then
+                systemctl stop beadm.service
+        else
+                while pkill -x beadm; do
+                        sleep 0.1
+                done
+        fi
 }
 
 # Inspecting and changing ZFS --------------------------------------------------

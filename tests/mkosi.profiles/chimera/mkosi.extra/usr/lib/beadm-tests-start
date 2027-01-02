@@ -1,0 +1,18 @@
+#!/bin/bash
+# Run the integration tests, if the host asked for it. See run.sh.
+grep -qw beadm.run-tests /proc/cmdline || exit 0
+
+status=1
+if /usr/lib/beadm-tests/run-all; then
+        status=123
+fi
+
+# Report the exit status the way systemd would. mkosi passes the address to use
+# as a credential, via SMBIOS.
+modprobe -a dmi-sysfs vmw_vsock_virtio_transport
+address=$(cat /sys/firmware/dmi/entries/11-*/raw | tr '\0' '\n' |
+        sed -n 's/^.*io\.systemd\.credential\.binary:vmm\.notify_socket=//p' |
+        base64 -d)
+echo "Reporting status $status to $address"
+echo "EXIT_STATUS=$status" | socat - "VSOCK-CONNECT:${address#vsock-stream:}"
+poweroff

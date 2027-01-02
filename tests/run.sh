@@ -24,13 +24,15 @@ fi
 mkosi --profile="$target" --force build
 
 # Logging in mounts /run/user/0, which can prevent tests from cleaning up if it
-# happens while they are running. Mask getty.target to avoid this.
+# happens while they are running. Mask getty.target to avoid this. Targets
+# without systemd ignore its options and look for beadm.run-tests instead.
 #
 # QEMU overwrites existing output if stdout is a regular file, so use a pipe.
 status=0
 timeout --foreground "${TIMEOUT:-300}" mkosi \
         --profile="$target" \
         --console=read-only \
+        --kernel-command-line-extra="beadm.run-tests" \
         --kernel-command-line-extra="systemd.wants=beadm-integration-tests.service" \
         --kernel-command-line-extra="systemd.mask=getty.target" \
         vm | cat || status=$?

@@ -1,0 +1,20 @@
+#!/bin/sh
+# Install packages, which mkosi can't do itself for this distribution.
+set -eu
+
+install() {
+        # Don't leave downloaded packages in the image.
+        apk --no-interactive --no-cache add "$@"
+}
+
+case "$1" in
+final)
+        apk --no-interactive --no-cache upgrade --available
+        install bash dbus dinit-chimera polkit socat \
+                linux-lts linux-lts-zfs-bin util-linux-runuser zfs
+        ;;
+build)
+        # These end up in a separate overlay, not in the image.
+        install cargo clang meson pkgconf scdoc zfs-devel
+        ;;
+esac
