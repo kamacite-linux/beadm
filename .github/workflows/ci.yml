@@ -28,3 +28,24 @@ jobs:
 
     - name: Run tests
       run: cargo test
+
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # Chimera is a rolling release, so it can break without any changes here.
+    continue-on-error: ${{ matrix.target == 'chimera' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # See tests/README.md.
+        target: [noble, resolute, chimera]
+
+    steps:
+    - uses: actions/checkout@v4
+
+    # This also gives the runner access to KVM and user namespaces.
+    - name: Install mkosi
+      uses: systemd/mkosi@71d7b67e01dc47ab5c51f24866c3e2195b9701d2 # v27.1+
+
+    - name: Run integration tests
+      run: ./tests/run.sh ${{ matrix.target }}
