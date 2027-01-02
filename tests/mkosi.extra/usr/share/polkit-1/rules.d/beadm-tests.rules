@@ -1,0 +1,7 @@
+// Allow a test user to manage boot environments.
+polkit.addRule(function(action, subject) {
+    if (action.id == "ca.kamacite.BootEnvironments1.manage" &&
+        subject.user == "beadm-admin") {
+        return polkit.Result.YES;
+    }
+});

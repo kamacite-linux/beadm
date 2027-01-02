@@ -1,0 +1,3 @@
+# Run from the boot environment that tests are treating as the active one.
+@include /usr/lib/dinit.d/beadm-clear-boot-once
+command = /usr/bin/chroot /mnt/active /usr/bin/beadm --client=libzfs activate -T

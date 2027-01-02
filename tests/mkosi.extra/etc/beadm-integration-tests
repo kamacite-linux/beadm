@@ -1,0 +1,2 @@
+This file marks a disposable virtual machine where it is safe to run beadm's
+integration tests. Never create it anywhere else.

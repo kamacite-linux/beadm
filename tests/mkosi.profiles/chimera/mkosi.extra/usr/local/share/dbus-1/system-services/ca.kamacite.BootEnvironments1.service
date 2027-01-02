@@ -1,0 +1,5 @@
+# Run from the boot environment that tests are treating as the active one.
+[D-BUS Service]
+Name=ca.kamacite.BootEnvironments1
+Exec=/usr/bin/chroot /mnt/active /usr/bin/beadm daemon
+User=root

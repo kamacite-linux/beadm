@@ -1,0 +1,31 @@
+#!/bin/bash
+# Run every test and report the results. This runs inside the VM.
+set -u
+
+cd "$(dirname "$0")" || exit 1
+zfs version
+
+passed=0
+failed=()
+log=$(mktemp)
+for test in test-*.sh; do
+        # Only show the output of tests that fail.
+        if "./$test" >"$log" 2>&1; then
+                echo "PASS: $test"
+                passed=$((passed + 1))
+        else
+                echo "=== Output of $test:"
+                cat "$log"
+                echo "FAIL: $test"
+                failed+=("$test")
+        fi
+        if [ -n "$(zpool list -H)" ]; then
+                echo "$test did not clean up after itself, so giving up."
+                failed+=("the rest")
+                break
+        fi
+done
+
+echo "$passed passed, ${#failed[@]} failed"
+# Finding no tests at all is also a failure.
+[ "$passed" -gt 0 ] && [ "${#failed[@]}" -eq 0 ]

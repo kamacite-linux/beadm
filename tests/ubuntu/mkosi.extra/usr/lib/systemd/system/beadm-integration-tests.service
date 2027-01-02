@@ -1,0 +1,15 @@
+[Unit]
+Description=beadm integration tests
+After=multi-user.target
+# Shut down when finished and report the result to the host. Success needs a
+# distinct status, because the host sees zero if the VM stops without reporting.
+SuccessAction=exit
+SuccessActionExitStatus=123
+FailureAction=exit
+FailureActionExitStatus=1
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/beadm-tests/run-all
+StandardOutput=journal+console
+StandardError=inherit
