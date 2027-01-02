@@ -19,6 +19,8 @@ set -x
 POOL=beadmtest
 ROOT=$POOL/ROOT
 POOL_FILE=/run/$POOL.img
+# Where the "active" boot environment is mounted. See use_active().
+ACTIVE=/mnt/active
 
 DESCRIPTION=ca.kamacite:description
 PREVIOUS_BOOTFS=ca.kamacite:previous-bootfs
@@ -27,6 +29,10 @@ PREVIOUS_BOOTFS=ca.kamacite:previous-bootfs
 
 cleanup() {
         set +e
+        stop_daemon
+        if mountpoint -q "$ACTIVE"; then
+                umount -R "$ACTIVE"
+        fi
         if zpool list "$POOL" >/dev/null 2>&1; then
                 zpool destroy -f "$POOL"
         fi
@@ -45,11 +51,43 @@ create_empty() {
         done
 }
 
+# Make a boot environment the "active" one, as far as processes in a chroot at
+# $ACTIVE can tell. It shares everything but the top-level directory with the VM.
+use_active() {
+        local dir
+        mkdir -p "$ACTIVE"
+        mount -t zfs -o zfsutil "$ROOT/$1" "$ACTIVE"
+        mkdir -p "$ACTIVE"/{dev,etc,mnt,proc,root,run,sys,tmp,usr,var}
+        cp -P /bin /lib /lib64 /sbin "$ACTIVE"
+        for dir in dev etc run sys usr var; do
+                mount --bind "/$dir" "$ACTIVE/$dir"
+        done
+        mount -t proc proc "$ACTIVE/proc"
+}
+
 # Running beadm ----------------------------------------------------------------
 
 # Run beadm using libzfs and an explicit root.
 beadm() {
         command beadm --client=libzfs -r "$ROOT" "$@"
+}
+
+# Run beadm using libzfs from the active boot environment.
+active_beadm() {
+        chroot "$ACTIVE" /usr/bin/beadm --client=libzfs "$@"
+}
+
+# Managing services ------------------------------------------------------------
+
+# Start a service that runs once, and wait for it to finish.
+run_service() {
+        systemctl start "$1.service"
+        systemctl stop "$1.service"
+}
+
+# Stop the D-Bus service, if it is running.
+stop_daemon() {
+        systemctl stop beadm.service
 }
 
 # Inspecting and changing ZFS --------------------------------------------------

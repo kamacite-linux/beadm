@@ -49,14 +49,20 @@ Ubuntu releases also share the contents of `ubuntu/`.
 
 ## Writing tests
 
-Each `cases/test-*.sh` script is a separate test that runs on every target.
+Each `cases/test-*.sh` script is a separate test that runs on every target. Tests
+for something only one distribution has, such as its package manager, are in
+`mkosi.extra/usr/lib/beadm-tests/` for that target instead.
 
 They all source `lib.sh`, which creates an empty pool (`$POOL`), destroys it
 afterwards, and has helpers for common tasks:
 
 - `beadm` uses libzfs directly, with an explicit root (`$ROOT`).
+- `use_active` mounts a boot environment in a way that makes it look like the
+  root filesystem to anything in a chroot there, such as `active_beadm`. Services
+  also use it.
 - `assert_refused` checks that a command fails with the right error, and that it
   doesn't change anything.
+- `run_service` runs a service and waits for it to finish.
 
 Where possible, check results using `zfs` and `zpool` rather than `beadm`
 itself. Output is only shown for tests that fail.
