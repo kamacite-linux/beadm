@@ -6,7 +6,7 @@ add_test_setup('default',
                is_default : true)
 
 # See README.md.
-foreach target : ['noble']
+foreach target : ['noble', 'resolute']
         test('integration-' + target,
              find_program('run.sh'),
              args : [target],

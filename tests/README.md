@@ -27,9 +27,15 @@ mkosi downloads everything else, including QEMU.
 ./tests/run.sh
 ```
 
-This uses Ubuntu 24.04, which has ZFS 2.2.
+This uses Ubuntu 24.04 by default. Pass the name of another target to test a
+different version of ZFS:
 
-Or, using Meson:
+| Target     | Distribution | ZFS |
+|------------|--------------|-----|
+| `noble`    | Ubuntu 24.04 | 2.2 |
+| `resolute` | Ubuntu 26.04 | 2.4 |
+
+Or, to test all of these with Meson:
 
 ```sh
 meson setup build
