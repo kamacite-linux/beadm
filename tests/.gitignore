@@ -1,0 +1,6 @@
+/.mkosi-private/
+/mkosi.builddir/
+/mkosi.cache/
+/mkosi.output/
+/mkosi.tools/
+/mkosi.tools.manifest

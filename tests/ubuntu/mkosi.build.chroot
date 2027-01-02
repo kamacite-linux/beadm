@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+export PATH="/usr/lib/rust-1.91/bin:$PATH"
+export CARGO_HOME="$BUILDDIR/cargo"
+
+if [ ! -e "$BUILDDIR/meson/build.ninja" ]; then
+        meson setup --prefix=/usr -Dapt-hook=enabled "$BUILDDIR/meson" "$SRCDIR"
+fi
+meson compile -C "$BUILDDIR/meson"
+meson install -C "$BUILDDIR/meson" --no-rebuild
